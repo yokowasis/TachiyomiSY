@@ -1,0 +1,89 @@
+import SwiftData
+import XCTest
+@testable import TachiyomiSY
+
+final class TachiyomiSYTests: XCTestCase {
+    func testChapterRecognition() {
+        XCTAssertEqual(ChapterRecognition.parse(name: "Chapter 12.5").number, 12.5)
+        XCTAssertEqual(ChapterRecognition.parse(name: "Ch. 3").number, 3)
+        XCTAssertEqual(ChapterRecognition.parse(name: "Vol. 2 Chapter 10").number, 10)
+        XCTAssertEqual(ChapterRecognition.parse(name: "Vol. 2 Chapter 10").volume, 2)
+        XCTAssertEqual(ChapterRecognition.parse(name: "12").number, 12)
+        XCTAssertEqual(ChapterRecognition.parse(name: "Extra").number, -1)
+    }
+
+    func testZipArchiveReadsBundledSample() throws {
+        guard let url = Bundle.main.url(forResource: "SampleManga", withExtension: "cbz") else {
+            return XCTFail("Sample CBZ missing from app bundle")
+        }
+        let archive = try ZipArchive(url: url)
+        XCTAssertEqual(archive.imageEntries.count, 6)
+        let firstPage = try archive.read(archive.imageEntries[0])
+        XCTAssertEqual(Array(firstPage.prefix(4)), [0x89, 0x50, 0x4E, 0x47], "First page should be a PNG")
+        XCTAssertTrue(archive.imageEntries.map(\.name) == archive.imageEntries.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending })
+    }
+
+    @MainActor
+    func testBackupRoundTrip() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let remote = SourceManga(
+            url: "m1",
+            title: "Test Manga",
+            artist: "Artist",
+            author: "Author",
+            description: "Synopsis",
+            genre: ["Action", "Drama"],
+            status: .ongoing
+        )
+        let manga = LibraryStore.upsertManga(remote, sourceId: 1, favorite: true, in: context)
+        LibraryStore.syncChapters([
+            SourceChapter(url: "c1", name: "Chapter 1", chapterNumber: 1),
+            SourceChapter(url: "c2", name: "Chapter 2", chapterNumber: 2),
+        ], for: manga, in: context)
+
+        let data = try BackupService.encode(BackupService.makeBackup(mangas: [manga]))
+        let decoded = try BackupService.decode(data)
+        XCTAssertEqual(decoded.mangas.count, 1)
+        XCTAssertEqual(decoded.mangas[0].title, "Test Manga")
+        XCTAssertEqual(decoded.mangas[0].chapters.count, 2)
+
+        let secondContainer = try makeContainer()
+        let restored = BackupService.restore(decoded, in: secondContainer.mainContext)
+        XCTAssertEqual(restored, 1)
+        let restoredManga = try secondContainer.mainContext.fetch(FetchDescriptor<MangaRecord>())
+        XCTAssertEqual(restoredManga.first?.title, "Test Manga")
+        XCTAssertEqual(restoredManga.first?.chapters.count, 2)
+    }
+
+    @MainActor
+    func testProgressMarksChapterReadAndHistory() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let manga = LibraryStore.upsertManga(SourceManga(url: "m", title: "M"), sourceId: 1, favorite: true, in: context)
+        LibraryStore.syncChapters([SourceChapter(url: "c", name: "Chapter 1")], for: manga, in: context)
+        let chapter = try XCTUnwrap(manga.chapters.first)
+        chapter.lastPageRead = 0
+        LibraryStore.saveProgress(manga: manga, chapter: chapter, pageIndex: 4, pageCount: 5, in: context)
+        XCTAssertTrue(chapter.read)
+        XCTAssertEqual(chapter.lastPageRead, 4)
+        let history = try context.fetch(FetchDescriptor<HistoryRecord>())
+        XCTAssertEqual(history.count, 1)
+        XCTAssertEqual(history.first?.lastPageRead, 4)
+
+        // Progress updates the same history entry instead of duplicating it.
+        LibraryStore.saveProgress(manga: manga, chapter: chapter, pageIndex: 2, pageCount: 5, in: context)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<HistoryRecord>()).count, 1)
+    }
+
+    @MainActor
+    private func makeContainer() throws -> ModelContainer {
+        try ModelContainer(
+            for: MangaRecord.self,
+            ChapterRecord.self,
+            CategoryRecord.self,
+            HistoryRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+    }
+}

@@ -1,0 +1,193 @@
+import SwiftData
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Port of the "More" tab and settings.
+struct MoreView: View {
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    NavigationLink {
+                        SettingsView()
+                    } label: { Label("Settings", systemImage: "gear") }
+                    NavigationLink {
+                        DownloadsView()
+                    } label: { Label("Downloads", systemImage: "arrow.down.circle") }
+                    NavigationLink {
+                        BackupView()
+                    } label: { Label("Backup & restore", systemImage: "externaldrive") }
+                }
+                Section("About") {
+                    LabeledContent("App", value: "TachiyomiSY iOS")
+                    LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1")
+                    Link(destination: URL(string: "https://github.com/jobobby04/tachiyomisy")!) {
+                        LabeledContent("Upstream", value: "jobobby04/tachiyomisy")
+                    }
+                    Text("This is a native iOS port of the TachiyomiSY Android app. Android APK extensions are not supported on iOS; sources are compiled into the app.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("More")
+        }
+    }
+}
+
+struct SettingsView: View {
+    @AppStorage("appTheme") private var appTheme = 0
+    @AppStorage("libraryColumns") private var columns = 3
+    @AppStorage("readerMode") private var readerMode = ReaderMode.pagedLTR.rawValue
+    @AppStorage("keepScreenOn") private var keepScreenOn = true
+    @AppStorage("chapterSortDescending") private var chapterSortDescending = true
+
+    var body: some View {
+        Form {
+            Section("Appearance") {
+                Picker("Theme", selection: $appTheme) {
+                    Text("System").tag(0)
+                    Text("Light").tag(1)
+                    Text("Dark").tag(2)
+                }
+                Stepper("Library columns: \(columns)", value: $columns, in: 2 ... 6)
+            }
+            Section("Reader") {
+                Picker("Default reading mode", selection: $readerMode) {
+                    ForEach(ReaderMode.allCases) { mode in
+                        Text(mode.label).tag(mode.rawValue)
+                    }
+                }
+                Toggle("Keep screen on while reading", isOn: $keepScreenOn)
+                Toggle("Newest chapters first", isOn: $chapterSortDescending)
+            }
+            Section("Sources") {
+                ForEach(SourceManager.shared.sources, id: \.id) { source in
+                    LabeledContent(source.name, value: source.lang.isEmpty ? "Local" : source.lang.uppercased())
+                }
+            }
+            Section("Storage") {
+                LabeledContent("Local manga", value: "Documents/LocalManga")
+                LabeledContent("Downloads", value: "Documents/Downloads")
+            }
+        }
+        .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct DownloadsView: View {
+    @State private var downloads: [(name: String, path: URL, size: Int64)] = []
+
+    var body: some View {
+        List {
+            if downloads.isEmpty {
+                ContentUnavailableView(
+                    "No downloads",
+                    systemImage: "arrow.down.circle",
+                    description: Text("Download chapters from a manga's chapter list.")
+                )
+                .listRowSeparator(.hidden)
+            } else {
+                ForEach(Array(downloads.enumerated()), id: \.offset) { _, item in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.name).lineLimit(1)
+                        Text(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .onDelete { indexSet in
+                    for index in indexSet {
+                        try? FileManager.default.removeItem(at: downloads[index].path)
+                    }
+                    reload()
+                }
+            }
+        }
+        .navigationTitle("Downloads")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(role: .destructive) {
+                    for item in downloads { try? FileManager.default.removeItem(at: item.path) }
+                    reload()
+                } label: { Image(systemName: "trash") }
+                .disabled(downloads.isEmpty)
+            }
+        }
+        .onAppear(perform: reload)
+    }
+
+    private func reload() {
+        downloads = DownloadStore.allDownloads()
+    }
+}
+
+struct BackupView: View {
+    @Environment(\.modelContext) private var context
+    @Query private var mangas: [MangaRecord]
+
+    @State private var exportDocument: BackupDocument?
+    @State private var showingExporter = false
+    @State private var showingImporter = false
+    @State private var message: String?
+
+    var body: some View {
+        Form {
+            Section("Backup") {
+                Button {
+                    do {
+                        let backup = BackupService.makeBackup(mangas: mangas)
+                        exportDocument = BackupDocument(data: try BackupService.encode(backup))
+                        showingExporter = true
+                    } catch {
+                        message = error.localizedDescription
+                    }
+                } label: {
+                    Label("Export library as JSON", systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    showingImporter = true
+                } label: {
+                    Label("Restore from JSON", systemImage: "square.and.arrow.down")
+                }
+            }
+            if let message {
+                Section {
+                    Text(message).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                Text("Backups include library entries, categories, chapter read state and reading progress.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Backup & restore")
+        .navigationBarTitleDisplayMode(.inline)
+        .fileExporter(
+            isPresented: $showingExporter,
+            document: exportDocument,
+            contentType: .json,
+            defaultFilename: "tachiyomisy-backup"
+        ) { result in
+            switch result {
+            case .success: message = "Backup exported"
+            case let .failure(error): message = error.localizedDescription
+            }
+        }
+        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.json]) { result in
+            do {
+                let url = try result.get()
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                let backup = try BackupService.decode(Data(contentsOf: url))
+                let count = BackupService.restore(backup, in: context)
+                try? context.save()
+                message = "Restored \(count) manga"
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+}

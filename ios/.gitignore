@@ -1,0 +1,12 @@
+# Xcode
+build/
+build-device/
+DerivedData/
+*.xcresult
+xcuserdata/
+TachiyomiSY.xcodeproj/
+TachiyomiSY/Resources/Info.plist
+
+# Test artifacts
+screenshots/
+.DS_Store

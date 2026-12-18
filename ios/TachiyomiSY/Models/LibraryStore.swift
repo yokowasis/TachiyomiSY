@@ -1,0 +1,138 @@
+import Foundation
+import SwiftData
+
+/// Database operations shared by the feature screens. Mirrors the repository /
+/// interactor role of `domain` + `data` in the Android project.
+enum LibraryStore {
+    // MARK: - Manga
+
+    static func manga(sourceId: Int64, url: String, in context: ModelContext) -> MangaRecord? {
+        let key = "\(sourceId):\(url)"
+        var descriptor = FetchDescriptor<MangaRecord>(predicate: #Predicate { $0.key == key })
+        descriptor.fetchLimit = 1
+        return try? context.fetch(descriptor).first
+    }
+
+    @discardableResult
+    static func upsertManga(
+        _ remote: SourceManga,
+        sourceId: Int64,
+        favorite: Bool? = nil,
+        in context: ModelContext
+    ) -> MangaRecord {
+        if let existing = manga(sourceId: sourceId, url: remote.url, in: context) {
+            existing.title = remote.title
+            existing.author = remote.author ?? existing.author
+            existing.artist = remote.artist ?? existing.artist
+            existing.synopsis = remote.description ?? existing.synopsis
+            if !remote.genre.isEmpty { existing.genre = remote.genre.joined(separator: ", ") }
+            existing.status = remote.status.rawValue
+            existing.thumbnailUrl = remote.thumbnailUrl ?? existing.thumbnailUrl
+            if let favorite { existing.favorite = favorite }
+            return existing
+        }
+        let record = MangaRecord(
+            sourceId: sourceId,
+            url: remote.url,
+            title: remote.title,
+            author: remote.author,
+            artist: remote.artist,
+            synopsis: remote.description,
+            genre: remote.genre.isEmpty ? nil : remote.genre.joined(separator: ", "),
+            status: remote.status.rawValue,
+            thumbnailUrl: remote.thumbnailUrl,
+            favorite: favorite ?? false
+        )
+        context.insert(record)
+        return record
+    }
+
+    // MARK: - Chapters
+
+    /// Adds/updates chapters from a source while preserving local state
+    /// (read flag, bookmark, progress), like the app's chapter sync.
+    @discardableResult
+    static func syncChapters(_ remoteChapters: [SourceChapter], for manga: MangaRecord, in context: ModelContext) -> Int {
+        var added = 0
+        let existing = Dictionary(manga.chapters.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
+        for (index, remote) in remoteChapters.enumerated() {
+            if let chapter = existing[remote.url] {
+                chapter.name = remote.name
+                chapter.chapterNumber = remote.chapterNumber
+                chapter.scanlator = remote.scanlator
+                chapter.dateUpload = remote.dateUpload ?? chapter.dateUpload
+                chapter.sourceOrder = index
+            } else {
+                let chapter = ChapterRecord(
+                    mangaKey: manga.key,
+                    url: remote.url,
+                    name: remote.name,
+                    chapterNumber: remote.chapterNumber,
+                    scanlator: remote.scanlator,
+                    dateUpload: remote.dateUpload,
+                    sourceOrder: index
+                )
+                chapter.manga = manga
+                context.insert(chapter)
+                added += 1
+            }
+        }
+        return added
+    }
+
+    static func markRead(_ chapter: ChapterRecord, read: Bool) {
+        chapter.read = read
+        if !read { chapter.lastPageRead = 0 }
+    }
+
+    /// Saves reader progress and records history. Marks the chapter read when the
+    /// last page has been reached.
+    static func saveProgress(
+        manga: MangaRecord,
+        chapter: ChapterRecord,
+        pageIndex: Int,
+        pageCount: Int,
+        in context: ModelContext
+    ) {
+        chapter.lastPageRead = max(0, pageIndex)
+        manga.lastReadAt = Date()
+        if pageCount > 0, pageIndex >= pageCount - 1 {
+            chapter.read = true
+        }
+        recordHistory(manga: manga, chapter: chapter, pageIndex: pageIndex, in: context)
+    }
+
+    static func recordHistory(manga: MangaRecord, chapter: ChapterRecord, pageIndex: Int, in context: ModelContext) {
+        let chapterKey = chapter.key
+        var descriptor = FetchDescriptor<HistoryRecord>(predicate: #Predicate { $0.chapterKey == chapterKey })
+        descriptor.fetchLimit = 1
+        if let existing = try? context.fetch(descriptor).first {
+            existing.readAt = Date()
+            existing.lastPageRead = pageIndex
+            existing.mangaTitle = manga.title
+            existing.chapterName = chapter.name
+        } else {
+            let history = HistoryRecord(
+                mangaKey: manga.key,
+                mangaTitle: manga.title,
+                chapterKey: chapter.key,
+                chapterName: chapter.name,
+                thumbnailUrl: manga.thumbnailUrl,
+                lastPageRead: pageIndex
+            )
+            context.insert(history)
+        }
+    }
+
+    /// Last chapter read for a manga, used by the "Continue reading" button.
+    static func lastReadChapter(for manga: MangaRecord, in context: ModelContext) -> ChapterRecord? {
+        let mangaKey = manga.key
+        var descriptor = FetchDescriptor<HistoryRecord>(predicate: #Predicate { $0.mangaKey == mangaKey })
+        descriptor.sortBy = [SortDescriptor(\.readAt, order: .reverse)]
+        descriptor.fetchLimit = 1
+        guard let history = try? context.fetch(descriptor).first else {
+            return manga.sortedChapters.first { !$0.read }
+        }
+        return manga.chapters.first { $0.key == history.chapterKey }
+    }
+}

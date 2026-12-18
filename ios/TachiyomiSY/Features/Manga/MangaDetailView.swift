@@ -1,0 +1,488 @@
+import SwiftData
+import SwiftUI
+
+/// Port of the manga detail screen: cover header, metadata, favorite toggle,
+/// chapter list with filters, downloads and "continue reading".
+struct MangaDetailView: View {
+    @Environment(\.modelContext) private var context
+
+    @State private var manga: MangaRecord?
+    private let sourceId: Int64?
+    private let remote: SourceManga?
+
+    init(manga: MangaRecord) {
+        _manga = State(initialValue: manga)
+        self.sourceId = nil
+        self.remote = nil
+    }
+
+    init(sourceId: Int64, remote: SourceManga) {
+        _manga = State(initialValue: nil)
+        self.sourceId = sourceId
+        self.remote = remote
+    }
+
+    var body: some View {
+        Group {
+            if let manga {
+                MangaDetailContent(manga: manga)
+            } else {
+                ProgressView()
+            }
+        }
+        .navigationTitle(manga?.title ?? remote?.title ?? "Manga")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            if manga == nil, let sourceId, let remote {
+                manga = LibraryStore.upsertManga(remote, sourceId: sourceId, in: context)
+                try? context.save()
+            }
+        }
+    }
+}
+
+private struct MangaDetailContent: View {
+    @Bindable var manga: MangaRecord
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+
+    @AppStorage("chapterSortDescending") private var sortDescending = true
+    @AppStorage("readerMode") private var readerModeRaw = ReaderMode.pagedLTR.rawValue
+
+    @State private var readerRoute: ReaderRoute?
+    @State private var refreshing = false
+    @State private var errorText: String?
+    @State private var showingCategories = false
+    @State private var descriptionExpanded = false
+    @State private var chapterFilter: ChapterFilter = .all
+    @State private var downloading: Set<String> = []
+    @State private var downloadMessage: String?
+
+    private var source: (any Source)? { SourceManager.shared.source(id: manga.sourceId) }
+
+    private var chapters: [ChapterRecord] {
+        var items = manga.sortedChapters
+        if sortDescending { items.reverse() }
+        switch chapterFilter {
+        case .all: break
+        case .unread: items = items.filter { !$0.read }
+        case .bookmarked: items = items.filter(\.bookmark)
+        case .downloaded: items = items.filter { DownloadStore.isDownloaded(manga: manga, chapter: $0) }
+        }
+        return items
+    }
+
+    var body: some View {
+        List {
+            Section {
+                header
+                    .listRowSeparator(.hidden)
+            }
+            Section {
+                ForEach(chapters) { chapter in
+                    chapterRow(chapter)
+                        .contentShape(Rectangle())
+                        .accessibilityIdentifier("chapterRow.\(chapter.key)")
+                        .onTapGesture { open(chapter) }
+                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                            Button {
+                                LibraryStore.markRead(chapter, read: !chapter.read)
+                                try? context.save()
+                            } label: {
+                                Label(chapter.read ? "Unread" : "Read", systemImage: chapter.read ? "circle" : "checkmark.circle")
+                            }
+                            .tint(chapter.read ? .gray : .blue)
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button {
+                                chapter.bookmark.toggle()
+                                try? context.save()
+                            } label: {
+                                Label("Bookmark", systemImage: "bookmark")
+                            }
+                            .tint(.orange)
+                            downloadButton(chapter)
+                        }
+                        .contextMenu {
+                            Button {
+                                open(chapter)
+                            } label: { Label("Read", systemImage: "book") }
+                            Button {
+                                LibraryStore.markRead(chapter, read: !chapter.read)
+                                try? context.save()
+                            } label: {
+                                Label(chapter.read ? "Mark as unread" : "Mark as read", systemImage: "checkmark.circle")
+                            }
+                            Button {
+                                chapter.bookmark.toggle()
+                                try? context.save()
+                            } label: { Label("Bookmark", systemImage: "bookmark") }
+                            downloadButton(chapter)
+                        }
+                }
+            } header: {
+                HStack {
+                    Text("Chapters (\(chapters.count))")
+                    Spacer()
+                    Menu {
+                        Picker("Filter", selection: $chapterFilter) {
+                            ForEach(ChapterFilter.allCases) { filter in
+                                Text(filter.label).tag(filter)
+                            }
+                        }
+                        Divider()
+                        Button {
+                            sortDescending.toggle()
+                        } label: {
+                            Label(sortDescending ? "Oldest first" : "Newest first", systemImage: "arrow.up.arrow.down")
+                        }
+                        Divider()
+                        Button {
+                            manga.chapters.forEach { $0.read = true }
+                            try? context.save()
+                        } label: { Label("Mark all as read", systemImage: "checkmark.circle") }
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease.circle")
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .refreshable { await refresh() }
+        .task {
+            if manga.chapters.isEmpty { await refresh() }
+        }
+        .overlay {
+            if refreshing, manga.chapters.isEmpty { ProgressView() }
+        }
+        .alert("Error", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
+            Button("OK", role: .cancel) { errorText = nil }
+        } message: {
+            Text(errorText ?? "")
+        }
+        .alert("Download", isPresented: Binding(get: { downloadMessage != nil }, set: { if !$0 { downloadMessage = nil } })) {
+            Button("OK", role: .cancel) { downloadMessage = nil }
+        } message: {
+            Text(downloadMessage ?? "")
+        }
+        .sheet(isPresented: $showingCategories) {
+            CategoryEditor(manga: manga)
+        }
+        .fullScreenCover(item: $readerRoute) { route in
+            ReaderView(manga: route.manga, chapter: route.chapter)
+        }
+    }
+
+    // MARK: - Header
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 14) {
+                MangaCoverImage(urlString: manga.thumbnailUrl)
+                    .frame(width: 110, height: 158)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(manga.title)
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let author = manga.author, !author.isEmpty {
+                        Text("Author: \(author)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let artist = manga.artist, !artist.isEmpty, artist != manga.author {
+                        Text("Artist: \(artist)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(statusText)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    if !manga.genreList.isEmpty {
+                        Text(manga.genreList.prefix(5).joined(separator: " · "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(3)
+                    }
+                    Text(source?.name ?? "Unknown source")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            if let synopsis = manga.synopsis, !synopsis.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(synopsis.replacingOccurrences(of: "<br>", with: "\n").strippingHTML)
+                        .font(.footnote)
+                        .lineLimit(descriptionExpanded ? nil : 4)
+                    Button(descriptionExpanded ? "Show less" : "Show more") {
+                        descriptionExpanded.toggle()
+                    }
+                    .font(.caption.weight(.medium))
+                }
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    if let chapter = LibraryStore.lastReadChapter(for: manga, in: context) {
+                        open(chapter)
+                    } else if let first = manga.sortedChapters.first {
+                        open(first)
+                    }
+                } label: {
+                    Label(continueLabel, systemImage: "play.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(manga.chapters.isEmpty)
+
+                Button {
+                    manga.favorite.toggle()
+                    try? context.save()
+                } label: {
+                    Image(systemName: manga.favorite ? "heart.fill" : "heart")
+                        .frame(width: 34, height: 22)
+                }
+                .buttonStyle(.bordered)
+                .tint(.pink)
+                .accessibilityLabel(manga.favorite ? "Remove from library" : "Add to library")
+
+                Menu {
+                    Button {
+                        Task { await refresh() }
+                    } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                    Button {
+                        showingCategories = true
+                    } label: { Label("Categories", systemImage: "tag") }
+                    if let source {
+                        NavigationLink { SourceBrowseView(source: source) } label: {
+                            Label("Open source", systemImage: "globe")
+                        }
+                    }
+                    Divider()
+                    Button(role: .destructive) {
+                        if manga.favorite {
+                            manga.favorite = false
+                        } else {
+                            context.delete(manga)
+                        }
+                        try? context.save()
+                        dismiss()
+                    } label: {
+                        Label(manga.favorite ? "Remove from library" : "Delete", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .frame(width: 34, height: 22)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private var continueLabel: String {
+        let mangaKey = manga.key
+        var descriptor = FetchDescriptor<HistoryRecord>(predicate: #Predicate { $0.mangaKey == mangaKey })
+        descriptor.fetchLimit = 1
+        if let history = try? context.fetch(descriptor).first,
+           let chapter = manga.chapters.first(where: { $0.key == history.chapterKey }) {
+            return "Continue · \(chapter.name)"
+        }
+        return "Start reading"
+    }
+
+    private var statusText: String {
+        switch MangaStatus(rawValue: manga.status) ?? .unknown {
+        case .ongoing: return "Ongoing"
+        case .completed: return "Completed"
+        case .licensed: return "Licensed"
+        case .publishingFinished: return "Publishing finished"
+        case .cancelled: return "Cancelled"
+        case .onHiatus: return "On hiatus"
+        case .unknown: return manga.chapters.isEmpty ? "Unknown status" : "\(manga.chapters.count) chapters"
+        }
+    }
+
+    // MARK: - Rows
+
+    private func chapterRow(_ chapter: ChapterRecord) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(chapter.name)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                    .foregroundStyle(chapter.read ? .secondary : .primary)
+                HStack(spacing: 6) {
+                    if let date = chapter.dateUpload {
+                        Text(date, format: .dateTime.year().month().day())
+                    }
+                    if let scanlator = chapter.scanlator, !scanlator.isEmpty {
+                        Text(scanlator)
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if downloading.contains(chapter.key) {
+                ProgressView()
+            } else if DownloadStore.isDownloaded(manga: manga, chapter: chapter) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundStyle(.green)
+                    .font(.caption)
+            }
+            if chapter.bookmark {
+                Image(systemName: "bookmark.fill")
+                    .foregroundStyle(.orange)
+                    .font(.caption)
+            }
+            if chapter.read {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.secondary)
+                    .font(.caption)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func downloadButton(_ chapter: ChapterRecord) -> some View {
+        if DownloadStore.isDownloaded(manga: manga, chapter: chapter) {
+            Button(role: .destructive) {
+                DownloadStore.delete(manga: manga, chapter: chapter)
+            } label: { Label("Delete download", systemImage: "trash") }
+        } else {
+            Button {
+                Task { await download(chapter) }
+            } label: { Label("Download", systemImage: "arrow.down.circle") }
+        }
+    }
+
+    // MARK: - Actions
+
+    private func open(_ chapter: ChapterRecord) {
+        readerRoute = ReaderRoute(manga: manga, chapter: chapter)
+    }
+
+    private func refresh() async {
+        guard !refreshing, let source else { return }
+        refreshing = true
+        defer { refreshing = false }
+        do {
+            let details = try await source.mangaDetails(manga: manga.toSourceManga())
+            let chapters = try await source.chapterList(manga: details)
+            LibraryStore.upsertManga(details, sourceId: manga.sourceId, in: context)
+            LibraryStore.syncChapters(chapters, for: manga, in: context)
+            try? context.save()
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    private func download(_ chapter: ChapterRecord) async {
+        guard let source, !downloading.contains(chapter.key) else { return }
+        downloading.insert(chapter.key)
+        defer { downloading.remove(chapter.key) }
+        do {
+            let pages = try await source.pageList(chapter: chapter.toSourceChapter())
+            let saved = try await DownloadStore.download(manga: manga, chapter: chapter, pages: pages)
+            downloadMessage = "Saved \(saved) page(s)"
+            try? context.save()
+        } catch {
+            downloadMessage = error.localizedDescription
+        }
+    }
+}
+
+enum ChapterFilter: String, CaseIterable, Identifiable {
+    case all, unread, bookmarked, downloaded
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .all: return "All"
+        case .unread: return "Unread"
+        case .bookmarked: return "Bookmarked"
+        case .downloaded: return "Downloaded"
+        }
+    }
+}
+
+struct CategoryEditor: View {
+    @Bindable var manga: MangaRecord
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \CategoryRecord.order) private var categories: [CategoryRecord]
+    @State private var newCategory = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Categories") {
+                    if categories.isEmpty {
+                        Text("No categories yet").foregroundStyle(.secondary)
+                    }
+                    ForEach(categories) { category in
+                        Button {
+                            toggle(category.name)
+                        } label: {
+                            HStack {
+                                Text(category.name).foregroundStyle(.primary)
+                                Spacer()
+                                if manga.categoryList.contains(category.name) {
+                                    Image(systemName: "checkmark").foregroundStyle(.tint)
+                                }
+                            }
+                        }
+                    }
+                    .onDelete { indexSet in
+                        for index in indexSet { context.delete(categories[index]) }
+                        try? context.save()
+                    }
+                }
+                Section("New category") {
+                    HStack {
+                        TextField("Name", text: $newCategory)
+                        Button("Add") {
+                            let name = newCategory.trimmingCharacters(in: .whitespaces)
+                            guard !name.isEmpty else { return }
+                            context.insert(CategoryRecord(name: name, order: categories.count))
+                            newCategory = ""
+                            try? context.save()
+                        }
+                        .disabled(newCategory.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+            .navigationTitle("Categories")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func toggle(_ name: String) {
+        var names = manga.categoryList
+        if let index = names.firstIndex(of: name) {
+            names.remove(at: index)
+        } else {
+            names.append(name)
+        }
+        manga.categories = names.joined(separator: ",")
+        try? context.save()
+    }
+}
+
+extension String {
+    /// The app stores descriptions with simple HTML; render them as plain text.
+    var strippingHTML: String {
+        replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

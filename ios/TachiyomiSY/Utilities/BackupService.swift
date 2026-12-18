@@ -1,0 +1,230 @@
+import Foundation
+import SwiftData
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Downloads chapters for offline reading into
+/// Documents/Downloads/<manga>/<chapter>/001.jpg, mirroring the app's download
+/// cache layout.
+enum DownloadStore {
+    static var rootDirectory: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Downloads", isDirectory: true)
+    }
+
+    static func directory(for manga: MangaRecord, chapter: ChapterRecord) -> URL {
+        rootDirectory
+            .appendingPathComponent(safeName(manga.title), isDirectory: true)
+            .appendingPathComponent(safeName(chapter.name), isDirectory: true)
+    }
+
+    static func isDownloaded(manga: MangaRecord, chapter: ChapterRecord) -> Bool {
+        let directory = directory(for: manga, chapter: chapter)
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        return !files.isEmpty
+    }
+
+    /// Locally saved pages, if the chapter has been downloaded.
+    static func localPages(manga: MangaRecord, chapter: ChapterRecord) -> [SourcePage]? {
+        let directory = directory(for: manga, chapter: chapter)
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        let images = files
+            .filter { ["jpg", "jpeg", "png", "webp", "gif"].contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        guard !images.isEmpty else { return nil }
+        return images.enumerated().map { SourcePage(index: $0.offset, image: .file($0.element)) }
+    }
+
+    static func download(manga: MangaRecord, chapter: ChapterRecord, pages: [SourcePage]) async throws -> Int {
+        let directory = directory(for: manga, chapter: chapter)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var saved = 0
+        for page in pages {
+            let data: Data
+            switch page.image {
+            case let .remote(url):
+                let (remoteData, _) = try await URLSession.shared.data(from: url)
+                data = remoteData
+            case let .file(url):
+                data = try Data(contentsOf: url)
+            case let .archiveEntry(archiveURL, entryName):
+                data = try ZipArchive(url: archiveURL).read(entryNamed: entryName)
+            }
+            let filename = String(format: "%03d.jpg", page.index + 1)
+            try data.write(to: directory.appendingPathComponent(filename))
+            saved += 1
+        }
+        return saved
+    }
+
+    static func delete(manga: MangaRecord, chapter: ChapterRecord) {
+        try? FileManager.default.removeItem(at: directory(for: manga, chapter: chapter))
+    }
+
+    /// Downloaded chapter folders with their sizes.
+    static func allDownloads() -> [(name: String, path: URL, size: Int64)] {
+        var results: [(String, URL, Int64)] = []
+        let mangaDirs = (try? FileManager.default.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil)) ?? []
+        for mangaDir in mangaDirs {
+            let chapterDirs = (try? FileManager.default.contentsOfDirectory(at: mangaDir, includingPropertiesForKeys: nil)) ?? []
+            for chapterDir in chapterDirs {
+                let files = (try? FileManager.default.contentsOfDirectory(at: chapterDir, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+                let size = files.reduce(Int64(0)) { total, file in
+                    total + Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                }
+                results.append(("\(mangaDir.lastPathComponent) / \(chapterDir.lastPathComponent)", chapterDir, size))
+            }
+        }
+        return results.sorted { $0.0 < $1.0 }
+    }
+
+    private static func safeName(_ name: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/\\:?%*|\"<>")
+        let cleaned = name.components(separatedBy: invalid).joined(separator: "_").trimmingCharacters(in: .whitespaces)
+        return cleaned.isEmpty ? "Untitled" : cleaned
+    }
+}
+
+// MARK: - Backup
+
+/// JSON backup of the library, analogous to the app's backup feature (simplified).
+enum BackupService {
+    struct Backup: Codable {
+        var version: Int = 1
+        var createdAt: Date = Date()
+        var mangas: [BackupManga]
+    }
+
+    struct BackupManga: Codable {
+        var sourceId: Int64
+        var url: String
+        var title: String
+        var author: String?
+        var artist: String?
+        var synopsis: String?
+        var genre: String?
+        var status: Int
+        var thumbnailUrl: String?
+        var favorite: Bool
+        var categories: String
+        var notes: String
+        var chapters: [BackupChapter]
+    }
+
+    struct BackupChapter: Codable {
+        var url: String
+        var name: String
+        var chapterNumber: Double
+        var scanlator: String?
+        var dateUpload: Date?
+        var read: Bool
+        var bookmark: Bool
+        var lastPageRead: Int
+        var sourceOrder: Int
+    }
+
+    static func makeBackup(mangas: [MangaRecord]) -> Backup {
+        Backup(
+            mangas: mangas.map { manga in
+                BackupManga(
+                    sourceId: manga.sourceId,
+                    url: manga.url,
+                    title: manga.title,
+                    author: manga.author,
+                    artist: manga.artist,
+                    synopsis: manga.synopsis,
+                    genre: manga.genre,
+                    status: manga.status,
+                    thumbnailUrl: manga.thumbnailUrl,
+                    favorite: manga.favorite,
+                    categories: manga.categories,
+                    notes: manga.notes,
+                    chapters: manga.sortedChapters.map { chapter in
+                        BackupChapter(
+                            url: chapter.url,
+                            name: chapter.name,
+                            chapterNumber: chapter.chapterNumber,
+                            scanlator: chapter.scanlator,
+                            dateUpload: chapter.dateUpload,
+                            read: chapter.read,
+                            bookmark: chapter.bookmark,
+                            lastPageRead: chapter.lastPageRead,
+                            sourceOrder: chapter.sourceOrder
+                        )
+                    }
+                )
+            }
+        )
+    }
+
+    static func encode(_ backup: Backup) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(backup)
+    }
+
+    static func decode(_ data: Data) throws -> Backup {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(Backup.self, from: data)
+    }
+
+    /// Restores a backup into the database, merging with existing entries.
+    @discardableResult
+    static func restore(_ backup: Backup, in context: ModelContext) -> Int {
+        var restored = 0
+        for item in backup.mangas {
+            let remote = SourceManga(
+                url: item.url,
+                title: item.title,
+                artist: item.artist,
+                author: item.author,
+                description: item.synopsis,
+                genre: item.genre.map { $0.split(separator: ",").map(String.init) } ?? [],
+                status: MangaStatus(rawValue: item.status) ?? .unknown,
+                thumbnailUrl: item.thumbnailUrl
+            )
+            let manga = LibraryStore.upsertManga(remote, sourceId: item.sourceId, favorite: item.favorite, in: context)
+            manga.categories = item.categories
+            manga.notes = item.notes
+            for chapter in item.chapters {
+                let remoteChapter = SourceChapter(
+                    url: chapter.url,
+                    name: chapter.name,
+                    chapterNumber: chapter.chapterNumber,
+                    scanlator: chapter.scanlator,
+                    dateUpload: chapter.dateUpload
+                )
+                LibraryStore.syncChapters([remoteChapter], for: manga, in: context)
+                if let record = manga.chapters.first(where: { $0.url == chapter.url }) {
+                    record.read = chapter.read
+                    record.bookmark = chapter.bookmark
+                    record.lastPageRead = chapter.lastPageRead
+                    record.sourceOrder = chapter.sourceOrder
+                }
+            }
+            restored += 1
+        }
+        return restored
+    }
+}
+
+/// Small FileDocument wrapper so backups can be exported with `fileExporter`.
+struct BackupDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+
+    var data: Data
+
+    init(data: Data) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
