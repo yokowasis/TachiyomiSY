@@ -175,15 +175,20 @@ enum LibraryStore {
         }
     }
 
-    /// Last chapter read for a manga, used by the "Continue reading" button.
+    /// Most recently read chapter (from history), if any.
     static func lastReadChapter(for manga: MangaRecord, in context: ModelContext) -> ChapterRecord? {
         let mangaKey = manga.key
         var descriptor = FetchDescriptor<HistoryRecord>(predicate: #Predicate { $0.mangaKey == mangaKey })
         descriptor.sortBy = [SortDescriptor(\.readAt, order: .reverse)]
         descriptor.fetchLimit = 1
-        guard let history = try? context.fetch(descriptor).first else {
-            return manga.sortedChapters.first { !$0.read }
-        }
+        guard let history = try? context.fetch(descriptor).first else { return nil }
         return manga.chapters.first { $0.key == history.chapterKey }
+    }
+
+    /// Chapter the "Continue" button opens: the last read one, else the first unread.
+    static func continueChapter(for manga: MangaRecord, in context: ModelContext) -> ChapterRecord? {
+        lastReadChapter(for: manga, in: context)
+            ?? manga.sortedChapters.first { !$0.read }
+            ?? manga.sortedChapters.first
     }
 }

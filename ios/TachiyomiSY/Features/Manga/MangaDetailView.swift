@@ -250,10 +250,8 @@ private struct MangaDetailContent: View {
 
             HStack(spacing: 10) {
                 Button {
-                    if let chapter = LibraryStore.lastReadChapter(for: manga, in: context) {
+                    if let chapter = LibraryStore.continueChapter(for: manga, in: context) {
                         open(chapter)
-                    } else if let first = manga.sortedChapters.first {
-                        open(first)
                     }
                 } label: {
                     Label(continueLabel, systemImage: "play.fill")
@@ -308,11 +306,7 @@ private struct MangaDetailContent: View {
     }
 
     private var continueLabel: String {
-        let mangaKey = manga.key
-        var descriptor = FetchDescriptor<HistoryRecord>(predicate: #Predicate { $0.mangaKey == mangaKey })
-        descriptor.fetchLimit = 1
-        if let history = try? context.fetch(descriptor).first,
-           let chapter = manga.chapters.first(where: { $0.key == history.chapterKey }) {
+        if let chapter = LibraryStore.lastReadChapter(for: manga, in: context) {
             return "Continue · \(chapter.name)"
         }
         return "Start reading"

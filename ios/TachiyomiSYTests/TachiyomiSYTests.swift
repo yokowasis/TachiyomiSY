@@ -77,6 +77,32 @@ final class TachiyomiSYTests: XCTestCase {
     }
 
     @MainActor
+    func testContinueReadingUsesMostRecentHistory() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let manga = LibraryStore.upsertManga(SourceManga(url: "m", title: "M"), sourceId: 1, favorite: true, in: context)
+        LibraryStore.syncChapters([
+            SourceChapter(url: "c0", name: "Chapter 0"),
+            SourceChapter(url: "c1", name: "Chapter 1"),
+            SourceChapter(url: "c2", name: "Chapter 2"),
+        ], for: manga, in: context)
+        let chapters = manga.sortedChapters
+        XCTAssertNil(LibraryStore.lastReadChapter(for: manga, in: context))
+        XCTAssertEqual(LibraryStore.continueChapter(for: manga, in: context)?.key, chapters[0].key)
+
+        for chapter in chapters {
+            LibraryStore.saveProgress(manga: manga, chapter: chapter, pageIndex: 1, pageCount: 5, in: context)
+            try context.save()
+        }
+        // The label must show the most recently read chapter, not the first one ever read.
+        XCTAssertEqual(LibraryStore.lastReadChapter(for: manga, in: context)?.key, chapters[2].key)
+
+        // Re-reading an older chapter makes it the most recent one again.
+        LibraryStore.saveProgress(manga: manga, chapter: chapters[0], pageIndex: 2, pageCount: 5, in: context)
+        XCTAssertEqual(LibraryStore.lastReadChapter(for: manga, in: context)?.key, chapters[0].key)
+    }
+
+    @MainActor
     func testChapterSyncAppliesRemoteReadState() throws {
         let container = try makeContainer()
         let context = container.mainContext
