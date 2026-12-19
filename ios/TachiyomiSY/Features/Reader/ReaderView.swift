@@ -59,6 +59,7 @@ struct ReaderView: View {
     @State private var scrollTarget: Int?
     @State private var saveTask: Task<Void, Never>?
     @State private var jumpToNextAfterLoad = false
+    @State private var nextChapterPreload: Task<Void, Never>?
 
     struct ChapterSpan {
         let chapter: ChapterRecord
@@ -180,6 +181,9 @@ struct ReaderView: View {
         .onChange(of: currentPage) { _, _ in
             scheduleSave()
             preloadNeighbours()
+            if currentPage >= pages.count - 3 {
+                preloadNextChapterIfNeeded()
+            }
         }
     }
 
@@ -461,6 +465,8 @@ struct ReaderView: View {
     private func openChapter(_ target: ChapterRecord) {
         guard target.key != chapter.key else { return }
         saveTask?.cancel()
+        nextChapterPreload?.cancel()
+        nextChapterPreload = nil
         persistProgress()
         LibraryStore.markRead(chapter, read: true)
         try? context.save()
@@ -529,21 +535,38 @@ struct ReaderView: View {
         }
     }
 
-    private func prefetch(after index: Int, count: Int = 4) {
+    private func prefetch(after index: Int, count: Int = 8) {
         guard !pages.isEmpty else { return }
+        var targets: [Int] = []
+        if index > 0 { targets.append(index - 1) }
         let upper = min(index + count, pages.count - 1)
-        guard index + 1 <= upper else { return }
-        for next in (index + 1) ... upper {
+        if index + 1 <= upper {
+            targets.append(contentsOf: (index + 1) ... upper)
+        }
+        for next in targets {
             let image = pages[next].image
             Task { _ = try? await PageImageLoader.shared.image(for: image) }
         }
     }
 
     private func preloadNeighbours() {
-        let targets = [currentPage + 1, currentPage + 2].filter { $0 >= 0 && $0 < pages.count }
+        let targets = [currentPage - 1, currentPage + 1, currentPage + 2, currentPage + 3]
+            .filter { $0 >= 0 && $0 < pages.count }
         for index in targets {
             let image = pages[index].image
             Task { _ = try? await PageImageLoader.shared.image(for: image) }
+        }
+    }
+
+    /// Warms up the next chapter while the end of the current one gets close,
+    /// like the Android app's next-chapter preload.
+    private func preloadNextChapterIfNeeded() {
+        guard !mode.isContinuous, nextChapterPreload == nil, let nextChapter else { return }
+        nextChapterPreload = Task {
+            guard let loaded = try? await loadPages(for: nextChapter) else { return }
+            for page in loaded.prefix(3) {
+                _ = try? await PageImageLoader.shared.image(for: page.image)
+            }
         }
     }
 

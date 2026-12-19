@@ -122,6 +122,7 @@ final class SourceManager {
             MangaKSource(),
             KomikuSource(),
             GodaSource(),
+            WeebCentralSource(),
             SuwayomiSource(),
         ]
     }

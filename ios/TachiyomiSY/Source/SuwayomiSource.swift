@@ -52,6 +52,10 @@ final class SuwayomiSource: Source {
 
     func chapterList(manga: SourceManga) async throws -> [SourceChapter] {
         let mangaId = try mangaId(from: manga.url)
+        return try await Self.fetchChapters(mangaId: mangaId)
+    }
+
+    static func fetchChapters(mangaId: Int) async throws -> [SourceChapter] {
         let data = try await SuwayomiAPI.graphQL(
             """
             query($mangaId: Int!) {
@@ -144,7 +148,7 @@ final class SuwayomiSource: Source {
 
     // MARK: - Mapping
 
-    private static func manga(from node: [String: Any]) -> SourceManga {
+    static func manga(from node: [String: Any]) -> SourceManga {
         let title = node["title"] as? String ?? "Untitled"
         let thumbnail = (node["thumbnailUrl"] as? String).flatMap { path -> String? in
             guard let serverURL = SuwayomiSettings.serverURL else { return nil }

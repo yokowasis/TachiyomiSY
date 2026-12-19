@@ -126,6 +126,28 @@ final class TachiyomiSYTests: XCTestCase {
         XCTAssertEqual(LibraryStore.filteredChapters(for: manga, filter: .all, scanlator: nil).count, 3)
     }
 
+    func testTallWebtoonImageKeepsItsWidth() throws {
+        // A tall webtoon page must not be shrunk by a largest-dimension cap:
+        // width is preserved when it's below the limit.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let tall = UIGraphicsImageRenderer(size: CGSize(width: 800, height: 4000), format: format).image { context in
+            UIColor.systemOrange.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 800, height: 4000))
+        }
+        let data = try XCTUnwrap(tall.pngData())
+        let decoded = try XCTUnwrap(PageImageLoader.downsampledImage(from: data, maxWidth: 2000))
+        XCTAssertEqual(decoded.cgImage?.width, 800)
+        XCTAssertEqual(decoded.cgImage?.height, 4000)
+
+        // Very wide images are still capped by width.
+        let wide = UIGraphicsImageRenderer(size: CGSize(width: 4000, height: 1000), format: format).image { _ in }
+        let wideData = try XCTUnwrap(wide.pngData())
+        let wideDecoded = try XCTUnwrap(PageImageLoader.downsampledImage(from: wideData, maxWidth: 2000))
+        XCTAssertEqual(wideDecoded.cgImage?.width, 2000)
+        XCTAssertEqual(wideDecoded.cgImage?.height, 500)
+    }
+
     @MainActor
     private func makeContainer() throws -> ModelContainer {
         try ModelContainer(

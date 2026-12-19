@@ -35,6 +35,7 @@ struct MoreView: View {
 }
 
 struct SettingsView: View {
+    @Environment(\.modelContext) private var context
     @AppStorage("appTheme") private var appTheme = 0
     @AppStorage("libraryColumns") private var columns = 3
     @AppStorage("readerMode") private var readerMode = ReaderMode.pagedLTR.rawValue
@@ -44,6 +45,8 @@ struct SettingsView: View {
     @AppStorage(SuwayomiSettings.usernameKey) private var suwayomiUsername = ""
     @AppStorage(SuwayomiSettings.passwordKey) private var suwayomiPassword = ""
     @AppStorage(SourceManager.disabledSourceIdsKey) private var disabledSourceIds = ""
+    @State private var syncing = false
+    @State private var syncMessage: String?
 
     var body: some View {
         Form {
@@ -88,7 +91,30 @@ struct SettingsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 SecureField("Password", text: $suwayomiPassword)
-                Text("The Suwayomi source reads your server's library. Credentials are stored on this device.")
+                Button {
+                    Task {
+                        syncing = true
+                        syncMessage = nil
+                        let result = await SuwayomiLibrarySync.sync(in: context)
+                        syncing = false
+                        syncMessage = result.summary
+                    }
+                } label: {
+                    HStack {
+                        Label("Sync library now", systemImage: "arrow.triangle.2.circlepath")
+                        if syncing {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(syncing || suwayomiServerURL.isEmpty)
+                if let syncMessage {
+                    Text(syncMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Text("Two-way sync: server library entries are added locally, and local Suwayomi favorites are added on the server. Nothing is deleted.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

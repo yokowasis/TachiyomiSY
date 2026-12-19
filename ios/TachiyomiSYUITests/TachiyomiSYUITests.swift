@@ -90,6 +90,10 @@ final class TachiyomiSYUITests: XCTestCase {
         exerciseOnlineSource(sourceId: "7300000000000000001", screenshotPrefix: "20-suwayomi", requiresImage: false)
     }
 
+    func testWeebCentralOnlineSource() {
+        exerciseOnlineSource(sourceId: "2131019126180322627", screenshotPrefix: "24-weebcentral", searchQuery: "One Piece")
+    }
+
     func testGodaOnlineSource() {
         // The chapt.top image CDN is behind a Cloudflare challenge on this network,
         // so only browsing/detail/reader-open are verified here.
@@ -117,7 +121,7 @@ final class TachiyomiSYUITests: XCTestCase {
 
     /// Browses an online source, opens the first manga and chapter, and verifies
     /// that a page image actually renders in the reader.
-    private func exerciseOnlineSource(sourceId: String, screenshotPrefix: String, requiresImage: Bool = true) {
+    private func exerciseOnlineSource(sourceId: String, screenshotPrefix: String, requiresImage: Bool = true, searchQuery: String? = nil) {
         let browseSources = app.buttons["Browse sources"].firstMatch
         XCTAssertTrue(browseSources.waitForExistence(timeout: 10))
         browseSources.tap()
@@ -125,6 +129,14 @@ final class TachiyomiSYUITests: XCTestCase {
         let source = app.descendants(matching: .any)["source.\(sourceId)"].firstMatch
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         source.tap()
+
+        if let searchQuery {
+            app.swipeDown()
+            let searchField = app.searchFields.firstMatch
+            XCTAssertTrue(searchField.waitForExistence(timeout: 10))
+            searchField.tap()
+            searchField.typeText(searchQuery + "\n")
+        }
 
         let firstManga = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH 'browseManga.'"))
@@ -173,9 +185,8 @@ final class TachiyomiSYUITests: XCTestCase {
         searchField.tap()
         searchField.typeText("Frozen Player\n")
 
-        let firstManga = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH 'browseManga.'"))
-            .firstMatch
+        // Target a specific manga: the first alphabetical match may have no scanlators.
+        let firstManga = app.descendants(matching: .any)["browseManga./manga/106"].firstMatch
         XCTAssertTrue(firstManga.waitForExistence(timeout: 30))
         firstManga.tap()
 
@@ -187,13 +198,39 @@ final class TachiyomiSYUITests: XCTestCase {
         let scanlatorChip = app.staticTexts
             .matching(NSPredicate(format: "label == 'official' OR label == 'unofficial'"))
             .firstMatch
-        XCTAssertTrue(scanlatorChip.waitForExistence(timeout: 15), "Scanlator not shown in chapter row")
+        XCTAssertTrue(scanlatorChip.waitForExistence(timeout: 30), "Scanlator not shown in chapter row")
         attach("21-scanlator-rows")
 
         app.buttons["Filter"].firstMatch.tap()
         let scanlatorMenu = app.buttons["All scanlators"].firstMatch
         XCTAssertTrue(scanlatorMenu.waitForExistence(timeout: 5), "Scanlator filter missing from menu")
         attach("22-scanlator-filter-menu")
+    }
+
+    func testSuwayomiLibrarySync() throws {
+        try requireSuwayomiConfig()
+        app.tabBars.buttons["More"].tap()
+        app.staticTexts["Settings"].firstMatch.tap()
+
+        let syncButton = app.buttons["Sync library now"].firstMatch
+        var attempts = 0
+        while !syncButton.exists && attempts < 6 {
+            app.swipeUp()
+            attempts += 1
+        }
+        XCTAssertTrue(syncButton.waitForExistence(timeout: 10))
+        attach("25-settings-suwayomi")
+        syncButton.tap()
+
+        let summary = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Pulled'")).firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 180), "Library sync did not finish")
+        attach("26-library-synced")
+
+        app.tabBars.buttons["Library"].tap()
+        let libraryCell = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'libraryManga.'"))
+            .firstMatch
+        XCTAssertTrue(libraryCell.waitForExistence(timeout: 5), "Synced manga should appear in the library")
     }
 
     private func attach(_ name: String) {

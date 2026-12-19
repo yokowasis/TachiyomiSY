@@ -1,17 +1,28 @@
+import CryptoKit
+import Foundation
+import ImageIO
 import SwiftUI
 import UIKit
-import ImageIO
 
 /// Loads and caches reader pages and covers. Handles remote URLs, local files and
-/// entries inside CBZ/ZIP archives. Not main-actor isolated: decoding and network
-/// work run off the main thread.
+/// entries inside CBZ/ZIP archives.
+///
+/// Mirrors the Android app's Coil setup:
+/// - bounded LRU-style memory cache (NSCache, cost = decoded bytes)
+/// - disk cache for network images
+/// - ZIP archives kept open instead of re-parsed per page
+/// - decoding off the main thread at a bounded width
 final class PageImageLoader {
     static let shared = PageImageLoader()
 
     private let cache = NSCache<NSString, UIImage>()
+    private let archives = ArchiveCache()
+    private let diskCache: PageDiskCache
 
     private init() {
-        cache.countLimit = 60
+        cache.countLimit = 150
+        cache.totalCostLimit = 160 * 1024 * 1024
+        diskCache = PageDiskCache()
     }
 
     func image(for page: PageImage) async throws -> UIImage {
@@ -22,31 +33,48 @@ final class PageImageLoader {
         switch page {
         case let .remote(url):
             let data: Data
-            do {
-                data = try await Self.fetch(url)
-            } catch {
-                // qvzr image hosts are flaky; the extension retries on a fallback host.
-                guard let fallback = Self.fallbackImageURL(for: url) else { throw error }
-                data = try await Self.fetch(fallback)
+            if let cached = diskCache.data(for: url) {
+                data = cached
+            } else {
+                do {
+                    data = try await Self.fetch(url)
+                } catch {
+                    // qvzr image hosts are flaky; the extension retries on a fallback host.
+                    guard let fallback = Self.fallbackImageURL(for: url) else { throw error }
+                    data = try await Self.fetch(fallback)
+                }
+                diskCache.store(data, for: url)
             }
             image = Self.downsampledImage(from: data)
         case let .file(url):
             image = (try? Data(contentsOf: url)).flatMap { Self.downsampledImage(from: $0) }
         case let .archiveEntry(archiveURL, entryName):
-            let archive = try ZipArchive(url: archiveURL)
+            let archive = try archives.archive(at: archiveURL)
             let data = try archive.read(entryNamed: entryName)
             image = Self.downsampledImage(from: data)
         }
         guard let image else { throw SourceError.message("Could not decode image") }
-        cache.setObject(image, forKey: key)
+        let cost = (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)
+        cache.setObject(image, forKey: key, cost: cost)
         return image
     }
 
-    /// Decodes once, at a bounded size, so huge webtoon pages don't stall scrolling.
-    private static func downsampledImage(from data: Data, maxPixelSize: Int = 2048) -> UIImage? {
+    /// Decodes once at bounded width, so huge webtoon pages don't stall
+    /// scrolling. Height is preserved proportionally - capping the largest
+    /// dimension would destroy resolution on very tall pages.
+    static func downsampledImage(from data: Data, maxWidth: Int = 2000) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             return UIImage(data: data)
         }
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0
+        else {
+            return UIImage(data: data)
+        }
+        let scale = min(1.0, Double(maxWidth) / Double(width))
+        let maxPixelSize = max(1, Int(Double(max(width, height)) * scale))
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -101,14 +129,49 @@ final class PageImageLoader {
         components?.host = "rx.rzyn.net"
         return components?.url
     }
+}
 
-    /// Cover helper: accepts http(s) URLs and file:// URLs (used by the local source).
-    func image(forURLString urlString: String) async throws -> UIImage {
-        if urlString.hasPrefix("file://"), let url = URL(string: urlString) {
-            return try await image(for: .file(url))
-        }
-        guard let url = URL(string: urlString) else { throw SourceError.notFound }
-        return try await image(for: .remote(url))
+/// Keeps ZIP archives open so reading page N doesn't re-parse the whole central
+/// directory (O(n²) over a chapter).
+private final class ArchiveCache {
+    private let lock = NSLock()
+    private var archives: [String: ZipArchive] = [:]
+
+    func archive(at url: URL) throws -> ZipArchive {
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = archives[url.path] { return existing }
+        let archive = try ZipArchive(url: url)
+        if archives.count >= 8 { archives.removeAll() }
+        archives[url.path] = archive
+        return archive
+    }
+}
+
+/// Disk cache for downloaded page images, like Coil's network disk cache.
+private final class PageDiskCache {
+    private let directory: URL
+    private let fileManager = FileManager.default
+
+    init() {
+        directory = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PageImages", isDirectory: true)
+        try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    private func fileURL(for url: URL) -> URL {
+        let hash = SHA256.hash(data: Data(url.absoluteString.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        return directory.appendingPathComponent(hash)
+    }
+
+    func data(for url: URL) -> Data? {
+        try? Data(contentsOf: fileURL(for: url))
+    }
+
+    func store(_ data: Data, for url: URL) {
+        try? data.write(to: fileURL(for: url), options: .atomic)
     }
 }
 

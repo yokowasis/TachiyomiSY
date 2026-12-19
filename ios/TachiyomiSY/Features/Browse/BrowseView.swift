@@ -14,10 +14,16 @@ struct BrowseView: View {
 
 struct BrowseSourcesList: View {
     @AppStorage(SourceManager.disabledSourceIdsKey) private var disabledSourceIds = ""
+    @State private var searchText = ""
 
     private var sources: [any Source] {
         let disabled = Set(disabledSourceIds.split(separator: ",").compactMap { Int64($0) })
-        return SourceManager.shared.allSources.filter { !disabled.contains($0.id) }
+        let all = SourceManager.shared.allSources.filter { !disabled.contains($0.id) }
+        guard !searchText.isEmpty else { return all }
+        return all.filter {
+            $0.name.localizedCaseInsensitiveContains(searchText)
+                || $0.lang.localizedCaseInsensitiveContains(searchText)
+        }
     }
 
     var body: some View {
