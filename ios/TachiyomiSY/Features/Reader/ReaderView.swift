@@ -480,7 +480,7 @@ struct ReaderView: View {
             scheduleSave()
         }
         prefetch(after: page.index)
-        if page.index >= pages.count - 2 {
+        if page.index >= pages.count - 5 {
             appendNextChapterIfNeeded()
         }
     }
