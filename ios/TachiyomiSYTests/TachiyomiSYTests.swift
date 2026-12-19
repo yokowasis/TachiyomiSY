@@ -106,6 +106,27 @@ final class TachiyomiSYTests: XCTestCase {
     }
 
     @MainActor
+    func testFilteredChapterListDrivesReaderNavigation() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let manga = LibraryStore.upsertManga(SourceManga(url: "m", title: "M"), sourceId: 1, favorite: true, in: context)
+        LibraryStore.syncChapters([
+            SourceChapter(url: "c3a", name: "Chapter 3", chapterNumber: 3, scanlator: "official"),
+            SourceChapter(url: "c3b", name: "Chapter 3", chapterNumber: 3, scanlator: "unofficial"),
+            SourceChapter(url: "c4", name: "Chapter 4", chapterNumber: 4, scanlator: "official"),
+        ], for: manga, in: context)
+
+        // With the official scanlator selected, the hidden duplicate Chapter 3
+        // must not appear between Chapter 3 and Chapter 4 in reader navigation.
+        let filtered = LibraryStore.filteredChapters(for: manga, filter: .all, scanlator: "official")
+        XCTAssertEqual(filtered.map(\.url), ["c3a", "c4"])
+        XCTAssertEqual(filtered.map(\.name), ["Chapter 3", "Chapter 4"])
+
+        // Unfiltered list keeps both variants.
+        XCTAssertEqual(LibraryStore.filteredChapters(for: manga, filter: .all, scanlator: nil).count, 3)
+    }
+
+    @MainActor
     private func makeContainer() throws -> ModelContainer {
         try ModelContainer(
             for: MangaRecord.self,

@@ -71,18 +71,14 @@ private struct MangaDetailContent: View {
         ).sorted()
     }
 
+    /// Chapters matching the active filters, in reading order (ascending).
+    private var filteredChapters: [ChapterRecord] {
+        LibraryStore.filteredChapters(for: manga, filter: chapterFilter, scanlator: scanlatorFilter)
+    }
+
     private var chapters: [ChapterRecord] {
-        var items = manga.sortedChapters
+        var items = filteredChapters
         if sortDescending { items.reverse() }
-        switch chapterFilter {
-        case .all: break
-        case .unread: items = items.filter { !$0.read }
-        case .bookmarked: items = items.filter(\.bookmark)
-        case .downloaded: items = items.filter { DownloadStore.isDownloaded(manga: manga, chapter: $0) }
-        }
-        if let scanlatorFilter {
-            items = items.filter { ($0.scanlator ?? "") == scanlatorFilter }
-        }
         return items
     }
 
@@ -199,7 +195,7 @@ private struct MangaDetailContent: View {
             CategoryEditor(manga: manga)
         }
         .fullScreenCover(item: $readerRoute) { route in
-            ReaderView(manga: route.manga, chapter: route.chapter)
+            ReaderView(manga: route.manga, chapter: route.chapter, chapters: route.chapters)
         }
     }
 
@@ -394,7 +390,7 @@ private struct MangaDetailContent: View {
     // MARK: - Actions
 
     private func open(_ chapter: ChapterRecord) {
-        readerRoute = ReaderRoute(manga: manga, chapter: chapter)
+        readerRoute = ReaderRoute(manga: manga, chapter: chapter, chapters: filteredChapters)
     }
 
     private func refresh() async {

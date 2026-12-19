@@ -146,6 +146,22 @@ enum LibraryStore {
         }
     }
 
+    /// Chapters matching the active filters, in reading order (ascending).
+    /// This list also drives next/previous chapter navigation in the reader.
+    static func filteredChapters(for manga: MangaRecord, filter: ChapterFilter, scanlator: String?) -> [ChapterRecord] {
+        var items = manga.sortedChapters
+        switch filter {
+        case .all: break
+        case .unread: items = items.filter { !$0.read }
+        case .bookmarked: items = items.filter(\.bookmark)
+        case .downloaded: items = items.filter { DownloadStore.isDownloaded(manga: manga, chapter: $0) }
+        }
+        if let scanlator {
+            items = items.filter { ($0.scanlator ?? "") == scanlator }
+        }
+        return items
+    }
+
     /// Chapter id when the chapter belongs to the Suwayomi source.
     private static func syncChapterId(_ chapter: ChapterRecord) -> Int? {
         guard chapter.manga?.sourceId == SuwayomiSource.sourceId else { return nil }

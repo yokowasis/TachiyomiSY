@@ -27,6 +27,8 @@ enum ReaderMode: String, CaseIterable, Identifiable {
 struct ReaderRoute: Identifiable {
     let manga: MangaRecord
     let chapter: ChapterRecord
+    /// The filtered chapter list the reader was opened from (reading order).
+    var chapters: [ChapterRecord]?
     var id: String { chapter.key }
 }
 
@@ -37,6 +39,7 @@ struct ReaderRoute: Identifiable {
 struct ReaderView: View {
     let manga: MangaRecord
     @State private var chapter: ChapterRecord
+    @State private var navigationChapters: [ChapterRecord]
 
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
@@ -63,14 +66,15 @@ struct ReaderView: View {
         let count: Int
     }
 
-    init(manga: MangaRecord, chapter: ChapterRecord) {
+    init(manga: MangaRecord, chapter: ChapterRecord, chapters: [ChapterRecord]? = nil) {
         self.manga = manga
         _chapter = State(initialValue: chapter)
+        _navigationChapters = State(initialValue: chapters ?? manga.sortedChapters)
     }
 
     private var mode: ReaderMode { ReaderMode(rawValue: modeRaw) ?? .pagedLTR }
 
-    private var orderedChapters: [ChapterRecord] { manga.sortedChapters }
+    private var orderedChapters: [ChapterRecord] { navigationChapters }
 
     private var lastLoadedChapter: ChapterRecord { spans.last?.chapter ?? chapter }
 
