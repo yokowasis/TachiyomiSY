@@ -133,8 +133,36 @@ struct SettingsView: View {
 struct DownloadsView: View {
     @State private var downloads: [(name: String, path: URL, size: Int64)] = []
 
+    private var queue: DownloadQueue { .shared }
+
     var body: some View {
         List {
+            if queue.isRunning || !queue.pending.isEmpty {
+                Section("Downloading") {
+                    if let active = queue.active {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(active.manga.title).lineLimit(1)
+                                Text(active.chapter.name)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    ForEach(queue.pending) { item in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.manga.title).lineLimit(1)
+                            Text(item.chapter.name)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Button("Cancel all downloads", role: .destructive) {
+                        queue.cancelAll()
+                    }
+                }
+            }
             if downloads.isEmpty {
                 ContentUnavailableView(
                     "No downloads",
@@ -171,6 +199,7 @@ struct DownloadsView: View {
             }
         }
         .onAppear(perform: reload)
+        .onChange(of: queue.completedCount) { _, _ in reload() }
     }
 
     private func reload() {

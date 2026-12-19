@@ -56,8 +56,9 @@ private struct MangaDetailContent: View {
     @State private var descriptionExpanded = false
     @State private var chapterFilter: ChapterFilter = .all
     @State private var scanlatorFilter: String?
-    @State private var downloading: Set<String> = []
     @State private var downloadMessage: String?
+
+    private var downloadQueue: DownloadQueue { .shared }
 
     private var source: (any Source)? { SourceManager.shared.source(id: manga.sourceId) }
 
@@ -191,6 +192,9 @@ private struct MangaDetailContent: View {
         } message: {
             Text(downloadMessage ?? "")
         }
+        .onChange(of: downloadQueue.lastError) { _, error in
+            if let error { downloadMessage = error }
+        }
         .sheet(isPresented: $showingCategories) {
             CategoryEditor(manga: manga)
         }
@@ -284,6 +288,21 @@ private struct MangaDetailContent: View {
                         }
                     }
                     Divider()
+                    Button {
+                        downloadQueue.enqueue(manga.sortedChapters, manga: manga)
+                    } label: { Label("Download all", systemImage: "arrow.down.circle") }
+                    Button {
+                        downloadQueue.enqueue(manga.sortedChapters.filter { !$0.read }, manga: manga)
+                    } label: { Label("Download unread", systemImage: "arrow.down.circle.dotted") }
+                    Button {
+                        downloadQueue.enqueue(nextChapters(10), manga: manga)
+                    } label: { Label("Download next 10", systemImage: "arrow.down.circle.dotted") }
+                    if downloadQueue.isRunning {
+                        Button(role: .destructive) {
+                            downloadQueue.cancelAll()
+                        } label: { Label("Cancel downloads", systemImage: "xmark.circle") }
+                    }
+                    Divider()
                     Button(role: .destructive) {
                         SuwayomiLibrarySync.recordDeletion(manga: manga)
                         if manga.favorite {
@@ -302,7 +321,29 @@ private struct MangaDetailContent: View {
                 }
                 .buttonStyle(.bordered)
             }
+
+            if downloadQueue.isRunning || !downloadQueue.pending.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(downloadStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Cancel") { downloadQueue.cancelAll() }
+                        .font(.caption)
+                }
+            }
         }
+    }
+
+    private var downloadStatus: String {
+        let remaining = downloadQueue.pending.count + (downloadQueue.active == nil ? 0 : 1)
+        if let active = downloadQueue.active {
+            return "Downloading \(active.chapter.name) · \(remaining) left"
+        }
+        return "\(remaining) chapter(s) queued"
     }
 
     private var continueLabel: String {
@@ -348,12 +389,13 @@ private struct MangaDetailContent: View {
                 .foregroundStyle(.secondary)
             }
             Spacer()
-            if downloading.contains(chapter.key) {
-                ProgressView()
-            } else if DownloadStore.isDownloaded(manga: manga, chapter: chapter) {
+            if DownloadStore.isDownloaded(manga: manga, chapter: chapter) {
                 Image(systemName: "arrow.down.circle.fill")
                     .foregroundStyle(.green)
                     .font(.caption)
+            } else if downloadQueue.isQueued(chapter.key) {
+                ProgressView()
+                    .controlSize(.small)
             }
             if chapter.bookmark {
                 Image(systemName: "bookmark.fill")
@@ -375,9 +417,13 @@ private struct MangaDetailContent: View {
             Button(role: .destructive) {
                 DownloadStore.delete(manga: manga, chapter: chapter)
             } label: { Label("Delete download", systemImage: "trash") }
+        } else if downloadQueue.isQueued(chapter.key) {
+            Button(role: .destructive) {
+                downloadQueue.cancel(chapterKey: chapter.key)
+            } label: { Label("Cancel download", systemImage: "xmark.circle") }
         } else {
             Button {
-                Task { await download(chapter) }
+                downloadQueue.enqueue([chapter], manga: manga)
             } label: { Label("Download", systemImage: "arrow.down.circle") }
         }
     }
@@ -403,18 +449,16 @@ private struct MangaDetailContent: View {
         }
     }
 
-    private func download(_ chapter: ChapterRecord) async {
-        guard let source, !downloading.contains(chapter.key) else { return }
-        downloading.insert(chapter.key)
-        defer { downloading.remove(chapter.key) }
-        do {
-            let pages = try await source.pageList(chapter: chapter.toSourceChapter())
-            let saved = try await DownloadStore.download(manga: manga, chapter: chapter, pages: pages)
-            downloadMessage = "Saved \(saved) page(s)"
-            try? context.save()
-        } catch {
-            downloadMessage = error.localizedDescription
-        }
+    /// Chapters from the current reading position onwards, for bulk downloads.
+    private func nextChapters(_ count: Int) -> [ChapterRecord] {
+        let ordered = manga.sortedChapters
+        let startIndex = LibraryStore.continueChapter(for: manga, in: context)
+            .flatMap { target in ordered.firstIndex { $0.key == target.key } } ?? 0
+        return Array(
+            ordered[startIndex...]
+                .filter { !DownloadStore.isDownloaded(manga: manga, chapter: $0) }
+                .prefix(count)
+        )
     }
 }
 

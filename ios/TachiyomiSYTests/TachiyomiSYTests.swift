@@ -103,6 +103,46 @@ final class TachiyomiSYTests: XCTestCase {
     }
 
     @MainActor
+    func testDownloadQueueSavesChapterPages() async throws {
+        let queue = DownloadQueue.shared
+        queue.cancelAll()
+
+        let container = try makeContainer()
+        let context = container.mainContext
+        // A local manga backed by the bundled sample archive.
+        let local = LocalSource()
+        local.ensureRootExists()
+        let folder = local.rootDirectory.appendingPathComponent("Queue Test", isDirectory: true)
+        try? FileManager.default.removeItem(at: folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let sample = try XCTUnwrap(Bundle.main.url(forResource: "SampleManga", withExtension: "cbz"))
+        try FileManager.default.copyItem(at: sample, to: folder.appendingPathComponent("Chapter 1.cbz"))
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let manga = LibraryStore.upsertManga(SourceManga(url: "Queue Test", title: "Queue Test"), sourceId: 0, favorite: true, in: context)
+        LibraryStore.syncChapters([SourceChapter(url: "Queue Test/Chapter 1.cbz", name: "Chapter 1")], for: manga, in: context)
+        let chapter = try XCTUnwrap(manga.chapters.first)
+        DownloadStore.delete(manga: manga, chapter: chapter)
+        defer { DownloadStore.delete(manga: manga, chapter: chapter) }
+
+        let completedBefore = queue.completedCount
+        let failedBefore = queue.failedCount
+        queue.enqueue([chapter], manga: manga)
+        XCTAssertTrue(queue.isRunning)
+
+        let deadline = Date().addingTimeInterval(30)
+        while queue.isRunning, Date() < deadline {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTAssertFalse(queue.isRunning, "Download queue timed out")
+        XCTAssertEqual(queue.failedCount - failedBefore, 0, queue.lastError ?? "")
+        XCTAssertEqual(queue.completedCount - completedBefore, 1)
+        XCTAssertTrue(DownloadStore.isDownloaded(manga: manga, chapter: chapter))
+        let pages = try XCTUnwrap(DownloadStore.localPages(manga: manga, chapter: chapter))
+        XCTAssertEqual(pages.count, 6)
+    }
+
+    @MainActor
     func testChapterSyncAppliesRemoteReadState() throws {
         let container = try makeContainer()
         let context = container.mainContext

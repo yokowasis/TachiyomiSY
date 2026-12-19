@@ -36,25 +36,44 @@ enum DownloadStore {
     }
 
     static func download(manga: MangaRecord, chapter: ChapterRecord, pages: [SourcePage]) async throws -> Int {
-        let directory = directory(for: manga, chapter: chapter)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var saved = 0
-        for page in pages {
-            let data: Data
-            switch page.image {
-            case let .remote(url):
-                let (remoteData, _) = try await URLSession.shared.data(from: url)
-                data = remoteData
-            case let .file(url):
-                data = try Data(contentsOf: url)
-            case let .archiveEntry(archiveURL, entryName):
-                data = try ZipArchive(url: archiveURL).read(entryNamed: entryName)
+        let destination = directory(for: manga, chapter: chapter)
+        // Write into a hidden temp folder and move it into place at the end, so
+        // a cancelled or failed download never leaves a half-saved chapter that
+        // would look complete.
+        let temp = rootDirectory
+            .appendingPathComponent(".tmp", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        do {
+            var saved = 0
+            for page in pages {
+                try Task.checkCancellation()
+                let data: Data
+                switch page.image {
+                case let .remote(url):
+                    let (remoteData, _) = try await URLSession.shared.data(from: url)
+                    data = remoteData
+                case let .file(url):
+                    data = try Data(contentsOf: url)
+                case let .archiveEntry(archiveURL, entryName):
+                    data = try ZipArchive(url: archiveURL).read(entryNamed: entryName)
+                }
+                let filename = String(format: "%03d.jpg", page.index + 1)
+                try data.write(to: temp.appendingPathComponent(filename))
+                saved += 1
             }
-            let filename = String(format: "%03d.jpg", page.index + 1)
-            try data.write(to: directory.appendingPathComponent(filename))
-            saved += 1
+            try Task.checkCancellation()
+            try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.createDirectory(
+                at: destination.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try FileManager.default.moveItem(at: temp, to: destination)
+            return saved
+        } catch {
+            try? FileManager.default.removeItem(at: temp)
+            throw error
         }
-        return saved
     }
 
     static func delete(manga: MangaRecord, chapter: ChapterRecord) {
@@ -65,7 +84,7 @@ enum DownloadStore {
     static func allDownloads() -> [(name: String, path: URL, size: Int64)] {
         var results: [(String, URL, Int64)] = []
         let mangaDirs = (try? FileManager.default.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil)) ?? []
-        for mangaDir in mangaDirs {
+        for mangaDir in mangaDirs where !mangaDir.lastPathComponent.hasPrefix(".") {
             let chapterDirs = (try? FileManager.default.contentsOfDirectory(at: mangaDir, includingPropertiesForKeys: nil)) ?? []
             for chapterDir in chapterDirs {
                 let files = (try? FileManager.default.contentsOfDirectory(at: chapterDir, includingPropertiesForKeys: [.fileSizeKey])) ?? []
