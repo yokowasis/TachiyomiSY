@@ -312,11 +312,11 @@ struct ReaderView: View {
         VStack(spacing: 8) {
             HStack(spacing: 14) {
                 Button {
-                    goBackward()
+                    goToPreviousChapter()
                 } label: {
                     Image(systemName: "chevron.left").foregroundStyle(.white)
                 }
-                .disabled(!canGoBackward)
+                .disabled(!canGoPreviousChapter)
                 Slider(
                     value: $sliderValue,
                     in: 0 ... Double(max(1, pages.count - 1)),
@@ -332,33 +332,15 @@ struct ReaderView: View {
                 )
                 .tint(.white)
                 Button {
-                    goForward()
+                    goToNextChapter()
                 } label: {
                     Image(systemName: "chevron.right").foregroundStyle(.white)
                 }
-                .disabled(!canGoForward)
+                .disabled(!canGoNextChapter)
             }
             Text("\(currentPage + 1) / \(pages.count)")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.white.opacity(0.8))
-            HStack {
-                Button {
-                    goToPreviousChapter()
-                } label: {
-                    Label("Prev chapter", systemImage: "chevron.left")
-                }
-                .disabled(!canGoPreviousChapter)
-                Spacer()
-                Button {
-                    goToNextChapter()
-                } label: {
-                    Label("Next chapter", systemImage: "chevron.right")
-                }
-                .disabled(!canGoNextChapter)
-            }
-            .font(.caption)
-            .foregroundStyle(.white)
-            .buttonStyle(.plain)
         }
         .padding(.horizontal)
         .padding(.bottom, 6)
