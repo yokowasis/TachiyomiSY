@@ -55,8 +55,7 @@ final class SuwayomiSource: Source {
         return try await Self.fetchChapters(mangaId: mangaId)
     }
 
-    static func fetchChapters(mangaId: Int) async throws -> [SourceChapter] {
-        let data = try await SuwayomiAPI.graphQL(
+    static func fetchChapters(mangaId: Int) async throws -> [SourceChapter] {        let data = try await SuwayomiAPI.graphQL(
             """
             query($mangaId: Int!) {
               chapters(condition: {mangaId: $mangaId}, order: [{by: SOURCE_ORDER, byType: DESC}]) {
@@ -192,5 +191,61 @@ final class SuwayomiSource: Source {
     private func mangaId(from url: String) throws -> Int {
         guard let value = Int(url.components(separatedBy: "/").last ?? "") else { throw SourceError.notFound }
         return value
+    }
+
+    // MARK: - Global search
+
+    /// Searches every source installed on the server, like the web UI's
+    /// "search all sources" page. Results open through this source because the
+    /// server stores each entry as a manga.
+    func globalSearch(query: String) async -> [SearchResultsSection] {
+        guard let data = try? await SuwayomiAPI.graphQL("{ sources { nodes { id displayName } } }"),
+              let nodes = (data["sources"] as? [String: Any])?["nodes"] as? [[String: Any]]
+        else { return [] }
+
+        let searchable = nodes.compactMap { node -> (id: String, name: String)? in
+            guard let raw = node["id"] as? String, raw != "0", let name = node["displayName"] as? String else { return nil }
+            return (raw, name)
+        }
+
+        var sections: [SearchResultsSection] = []
+        await withTaskGroup(of: SearchResultsSection?.self) { group in
+            var iterator = searchable.makeIterator()
+            let limit = 4
+            var running = 0
+            while running < limit, let next = iterator.next() {
+                running += 1
+                group.addTask { await Self.searchServer(query: query, source: next) }
+            }
+            for await result in group {
+                if let result, !result.mangas.isEmpty { sections.append(result) }
+                if let next = iterator.next() {
+                    group.addTask { await Self.searchServer(query: query, source: next) }
+                }
+            }
+        }
+        return sections.sorted { $0.sourceName.localizedStandardCompare($1.sourceName) == .orderedAscending }
+    }
+
+    private static func searchServer(query: String, source: (id: String, name: String)) async -> SearchResultsSection? {
+        let escaped = query
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        guard let data = try? await SuwayomiAPI.graphQL(
+            "mutation { fetchSourceManga(input: {source: \"\(source.id)\", type: SEARCH, query: \"\(escaped)\", page: 1}) { mangas { id title thumbnailUrl } } }"
+        ),
+            let payload = data["fetchSourceManga"] as? [String: Any],
+            let mangas = payload["mangas"] as? [[String: Any]]
+        else { return nil }
+
+        let mapped = mangas.compactMap { node -> SourceManga? in
+            guard let id = node["id"] as? Int, let title = node["title"] as? String else { return nil }
+            let thumbnail = (node["thumbnailUrl"] as? String).flatMap { path -> String? in
+                guard let serverURL = SuwayomiSettings.serverURL else { return nil }
+                return URL(string: path, relativeTo: serverURL)?.absoluteURL.absoluteString
+            }
+            return SourceManga(url: "/manga/\(id)", title: title, thumbnailUrl: thumbnail)
+        }
+        return SearchResultsSection(sourceId: SuwayomiSource.sourceId, sourceName: source.name, mangas: mapped)
     }
 }

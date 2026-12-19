@@ -15,7 +15,6 @@ struct BrowseView: View {
 struct BrowseSourcesList: View {
     @AppStorage(SourceManager.disabledSourceIdsKey) private var disabledSourceIds = ""
     @State private var searchText = ""
-
     private var sources: [any Source] {
         let disabled = Set(disabledSourceIds.split(separator: ",").compactMap { Int64($0) })
         let all = SourceManager.shared.allSources.filter { !disabled.contains($0.id) }
@@ -42,6 +41,16 @@ struct BrowseSourcesList: View {
                 Text("Tachiyomi extensions are Android APKs and can't run on iOS. Sources are implemented natively inside the app.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    GlobalSearchView()
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .accessibilityIdentifier("globalSearchButton")
             }
         }
     }

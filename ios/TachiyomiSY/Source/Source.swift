@@ -64,6 +64,14 @@ struct MangasPage {
     let hasNextPage: Bool
 }
 
+/// One source's results in a global (cross-source) search.
+struct SearchResultsSection: Identifiable {
+    let sourceId: Int64
+    let sourceName: String
+    let mangas: [SourceManga]
+    var id: String { "\(sourceId)-\(sourceName)" }
+}
+
 enum SourceError: LocalizedError {
     case notFound
     case invalidResponse

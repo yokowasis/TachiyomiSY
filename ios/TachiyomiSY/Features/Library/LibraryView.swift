@@ -86,6 +86,9 @@ struct LibraryView: View {
                         }
                         .padding()
                     }
+                    .refreshable {
+                        _ = await SuwayomiLibrarySync.sync(in: context)
+                    }
                 }
             }
             .navigationTitle("Library")

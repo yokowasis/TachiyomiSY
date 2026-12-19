@@ -54,10 +54,20 @@ struct TachiyomiSYApp: App {
                 try? fileManager.removeItem(at: documents.appendingPathComponent(name))
             }
         }
+        // Sync state belongs to the deleted database; keeping it would make the
+        // next sync look like every server entry was deleted locally.
+        for key in ["suwayomiLibrarySnapshot", "suwayomiLastAutoSync"] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 }
 
 struct RootView: View {
+    @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("suwayomiAutoSync") private var autoSync = false
+    @AppStorage("suwayomiLastAutoSync") private var lastAutoSync: Double = 0
+
     @State private var selection = 0
 
     var body: some View {
@@ -78,5 +88,21 @@ struct RootView: View {
                 .tabItem { Label("More", systemImage: "ellipsis.circle") }
                 .tag(4)
         }
+        .task { await autoSyncIfNeeded() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await autoSyncIfNeeded() }
+            }
+        }
+    }
+
+    /// Mirrors TachiyomiSY's "sync on app start/resume" triggers: runs at most
+    /// every 15 minutes, and only when enabled in Settings.
+    private func autoSyncIfNeeded() async {
+        guard autoSync, SuwayomiSettings.isConfigured else { return }
+        let now = Date().timeIntervalSince1970
+        guard now - lastAutoSync > 900 else { return }
+        lastAutoSync = now
+        _ = await SuwayomiLibrarySync.sync(in: context)
     }
 }

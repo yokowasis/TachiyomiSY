@@ -45,6 +45,7 @@ struct SettingsView: View {
     @AppStorage(SuwayomiSettings.usernameKey) private var suwayomiUsername = ""
     @AppStorage(SuwayomiSettings.passwordKey) private var suwayomiPassword = ""
     @AppStorage(SourceManager.disabledSourceIdsKey) private var disabledSourceIds = ""
+    @AppStorage("suwayomiAutoSync") private var suwayomiAutoSync = false
     @State private var syncing = false
     @State private var syncMessage: String?
 
@@ -109,6 +110,7 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(syncing || suwayomiServerURL.isEmpty)
+                Toggle("Auto sync on app start/resume", isOn: $suwayomiAutoSync)
                 if let syncMessage {
                     Text(syncMessage)
                         .font(.footnote)

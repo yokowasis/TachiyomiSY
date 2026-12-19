@@ -149,6 +149,30 @@ final class TachiyomiSYTests: XCTestCase {
     }
 
     @MainActor
+    func testLibrarySyncPlanHandlesDeletions() {
+        let plan = SuwayomiLibrarySync.plan(
+            serverIds: [1, 2, 3],
+            lastIds: [1, 2, 4],
+            localFavorites: [1: true, 2: false, 4: true, 5: true]
+        )
+        // 4 was synced before and is gone from the server -> un-favorite locally.
+        XCTAssertEqual(plan.unfavoriteLocal, [4])
+        // 2 is on the server but no longer a local favorite -> delete on server.
+        XCTAssertEqual(plan.removeFromServer, [2])
+        // 5 is a brand-new local favorite -> add to server.
+        XCTAssertEqual(plan.pushAdditions, [5])
+
+        // A wiped database must never delete the server library.
+        let fresh = SuwayomiLibrarySync.plan(serverIds: [1, 2], lastIds: [1, 2], localFavorites: [:])
+        XCTAssertTrue(fresh.removeFromServer.isEmpty)
+        XCTAssertTrue(fresh.unfavoriteLocal.isEmpty)
+
+        // A missing local record (e.g. partial stale DB) doesn't delete server data.
+        let missing = SuwayomiLibrarySync.plan(serverIds: [1, 7], lastIds: [1, 7], localFavorites: [1: true])
+        XCTAssertTrue(missing.removeFromServer.isEmpty)
+    }
+
+    @MainActor
     private func makeContainer() throws -> ModelContainer {
         try ModelContainer(
             for: MangaRecord.self,

@@ -233,6 +233,25 @@ final class TachiyomiSYUITests: XCTestCase {
         XCTAssertTrue(libraryCell.waitForExistence(timeout: 5), "Synced manga should appear in the library")
     }
 
+    func testGlobalSearchAcrossSources() {
+        app.tabBars.buttons["Browse"].tap()
+        let searchButton = app.buttons["globalSearchButton"].firstMatch
+        XCTAssertTrue(searchButton.waitForExistence(timeout: 5))
+        searchButton.tap()
+
+        let field = app.searchFields.firstMatch
+        if !field.exists { app.swipeDown() }
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("Sample\n")
+
+        // Local source answers quickly; the other sources keep loading in the
+        // background without blocking the UI.
+        XCTAssertTrue(app.staticTexts["Local source"].firstMatch.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["Sample Manga"].firstMatch.waitForExistence(timeout: 5))
+        attach("27-global-search")
+    }
+
     private func attach(_ name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
