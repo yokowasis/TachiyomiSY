@@ -25,6 +25,7 @@ main reading flows, verified on the iOS simulator.
 | MangaK | Keiyoushi extension (mangak.io) | `MangaKSource` (mangak.io, ported from `lib-multisrc/mangak`) |
 | Komiku | Keiyoushi extension (komiku.org, id) | `KomikuSource` (komiku.org) |
 | Goda | Keiyoushi extension (manhuascans.org) | `GodaSource` (manhuascans.org, ported from `lib-multisrc/goda`) |
+| Suwayomi | n/a (server runs Android extensions) | `SuwayomiSource` (GraphQL client for a Suwayomi/Tachidesk server) |
 | Library | `ui/library` | `LibraryView` (grid, search, sort, category filter) |
 | Browse | `ui/browse` | `BrowseView` / `SourceBrowseView` (popular/latest/search, paging) |
 | Manga detail | `ui/manga` | `MangaDetailView` (metadata, favorite, chapters, filters, downloads) |

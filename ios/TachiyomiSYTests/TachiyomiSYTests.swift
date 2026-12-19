@@ -77,6 +77,35 @@ final class TachiyomiSYTests: XCTestCase {
     }
 
     @MainActor
+    func testChapterSyncAppliesRemoteReadState() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let manga = LibraryStore.upsertManga(SourceManga(url: "m", title: "M"), sourceId: 1, favorite: true, in: context)
+        LibraryStore.syncChapters([SourceChapter(url: "c", name: "Chapter 1")], for: manga, in: context)
+        let chapter = try XCTUnwrap(manga.chapters.first)
+        XCTAssertFalse(chapter.read)
+        XCTAssertEqual(chapter.lastPageRead, 0)
+
+        // Pull: server read state is merged into the local record.
+        LibraryStore.syncChapters(
+            [SourceChapter(url: "c", name: "Chapter 1", remoteRead: true, remoteLastPageRead: 5)],
+            for: manga,
+            in: context
+        )
+        XCTAssertTrue(chapter.read)
+        XCTAssertEqual(chapter.lastPageRead, 5)
+
+        // Read state is monotonic: stale server values don't regress local progress.
+        LibraryStore.syncChapters(
+            [SourceChapter(url: "c", name: "Chapter 1", remoteRead: false, remoteLastPageRead: 2)],
+            for: manga,
+            in: context
+        )
+        XCTAssertTrue(chapter.read)
+        XCTAssertEqual(chapter.lastPageRead, 5)
+    }
+
+    @MainActor
     private func makeContainer() throws -> ModelContainer {
         try ModelContainer(
             for: MangaRecord.self,

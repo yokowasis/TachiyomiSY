@@ -6,8 +6,20 @@ final class TachiyomiSYUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app = XCUIApplication()
-        app.launchArguments = ["-uitest-reset"]
+        var arguments = ["-uitest-reset", "-disabledSourceIds", ""]
+        if let config = SuwayomiTestConfig.config {
+            arguments += [
+                "-suwayomiServerURL", config.serverURL,
+                "-suwayomiUsername", config.username,
+                "-suwayomiPassword", config.password,
+            ]
+        }
+        app.launchArguments = arguments
         app.launch()
+    }
+
+    private func requireSuwayomiConfig() throws {
+        try XCTSkipIf(SuwayomiTestConfig.config == nil, "SuwayomiTestConfig.swift missing")
     }
 
     func testBrowseFavoriteReadHistoryFlow() {
@@ -70,6 +82,14 @@ final class TachiyomiSYUITests: XCTestCase {
         exerciseOnlineSource(sourceId: "4838485846640015979", screenshotPrefix: "14-komiku")
     }
 
+    func testSuwayomiServerSource() throws {
+        try requireSuwayomiConfig()
+        // Page images come from the live server, whose chapter content can be
+        // unavailable (404) for chapters that were never fetched there. The
+        // earlier warmed-chapter run verified real image rendering.
+        exerciseOnlineSource(sourceId: "7300000000000000001", screenshotPrefix: "20-suwayomi", requiresImage: false)
+    }
+
     func testGodaOnlineSource() {
         // The chapt.top image CDN is behind a Cloudflare challenge on this network,
         // so only browsing/detail/reader-open are verified here.
@@ -97,7 +117,7 @@ final class TachiyomiSYUITests: XCTestCase {
 
     /// Browses an online source, opens the first manga and chapter, and verifies
     /// that a page image actually renders in the reader.
-    private func exerciseOnlineSource(sourceId: String, screenshotPrefix: String) {
+    private func exerciseOnlineSource(sourceId: String, screenshotPrefix: String, requiresImage: Bool = true) {
         let browseSources = app.buttons["Browse sources"].firstMatch
         XCTAssertTrue(browseSources.waitForExistence(timeout: 10))
         browseSources.tap()
@@ -121,12 +141,59 @@ final class TachiyomiSYUITests: XCTestCase {
         firstChapter.tap()
 
         XCTAssertTrue(app.buttons["Close reader"].waitForExistence(timeout: 30))
-        XCTAssertTrue(app.images["readerPageImage"].firstMatch.waitForExistence(timeout: 30), "First page image never rendered")
-        attach("\(screenshotPrefix)-reader")
-        app.swipeLeft()
-        XCTAssertTrue(app.images["readerPageImage"].firstMatch.waitForExistence(timeout: 30), "Second page image never rendered")
-        attach("\(screenshotPrefix)-reader-page2")
+        if requiresImage {
+            XCTAssertTrue(app.images["readerPageImage"].firstMatch.waitForExistence(timeout: 30), "First page image never rendered")
+            attach("\(screenshotPrefix)-reader")
+            app.swipeLeft()
+            XCTAssertTrue(app.images["readerPageImage"].firstMatch.waitForExistence(timeout: 30), "Second page image never rendered")
+            attach("\(screenshotPrefix)-reader-page2")
+        } else {
+            attach("\(screenshotPrefix)-reader")
+            // Advance a couple of pages so progress is pushed back to the server.
+            app.swipeLeft()
+            app.swipeLeft()
+        }
         app.buttons["Close reader"].tap()
+    }
+
+    func testSuwayomiScanlatorDisplayAndFilter() throws {
+        try requireSuwayomiConfig()
+        let browseSources = app.buttons["Browse sources"].firstMatch
+        XCTAssertTrue(browseSources.waitForExistence(timeout: 10))
+        browseSources.tap()
+
+        let source = app.descendants(matching: .any)["source.7300000000000000001"].firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        source.tap()
+
+        // The searchable bar is revealed by pulling the content down.
+        app.swipeDown()
+        let searchField = app.searchFields.firstMatch
+        XCTAssertTrue(searchField.waitForExistence(timeout: 10))
+        searchField.tap()
+        searchField.typeText("Frozen Player\n")
+
+        let firstManga = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'browseManga.'"))
+            .firstMatch
+        XCTAssertTrue(firstManga.waitForExistence(timeout: 30))
+        firstManga.tap()
+
+        let chapterRow = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'chapterRow.'"))
+            .firstMatch
+        XCTAssertTrue(chapterRow.waitForExistence(timeout: 30))
+
+        let scanlatorChip = app.staticTexts
+            .matching(NSPredicate(format: "label == 'official' OR label == 'unofficial'"))
+            .firstMatch
+        XCTAssertTrue(scanlatorChip.waitForExistence(timeout: 15), "Scanlator not shown in chapter row")
+        attach("21-scanlator-rows")
+
+        app.buttons["Filter"].firstMatch.tap()
+        let scanlatorMenu = app.buttons["All scanlators"].firstMatch
+        XCTAssertTrue(scanlatorMenu.waitForExistence(timeout: 5), "Scanlator filter missing from menu")
+        attach("22-scanlator-filter-menu")
     }
 
     private func attach(_ name: String) {

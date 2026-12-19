@@ -9,4 +9,5 @@ TachiyomiSY/Resources/Info.plist
 
 # Test artifacts
 screenshots/
+TachiyomiSYUITests/SuwayomiTestConfig.swift
 .DS_Store

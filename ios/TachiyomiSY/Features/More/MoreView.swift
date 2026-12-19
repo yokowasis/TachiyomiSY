@@ -40,6 +40,10 @@ struct SettingsView: View {
     @AppStorage("readerMode") private var readerMode = ReaderMode.pagedLTR.rawValue
     @AppStorage("keepScreenOn") private var keepScreenOn = true
     @AppStorage("chapterSortDescending") private var chapterSortDescending = true
+    @AppStorage(SuwayomiSettings.serverURLKey) private var suwayomiServerURL = ""
+    @AppStorage(SuwayomiSettings.usernameKey) private var suwayomiUsername = ""
+    @AppStorage(SuwayomiSettings.passwordKey) private var suwayomiPassword = ""
+    @AppStorage(SourceManager.disabledSourceIdsKey) private var disabledSourceIds = ""
 
     var body: some View {
         Form {
@@ -61,9 +65,32 @@ struct SettingsView: View {
                 Toggle("Newest chapters first", isOn: $chapterSortDescending)
             }
             Section("Sources") {
-                ForEach(SourceManager.shared.sources, id: \.id) { source in
-                    LabeledContent(source.name, value: source.lang.isEmpty ? "Local" : source.lang.uppercased())
+                ForEach(SourceManager.shared.allSources, id: \.id) { source in
+                    Toggle(source.name, isOn: Binding(
+                        get: { !disabledSourceIds.split(separator: ",").map(String.init).contains("\(source.id)") },
+                        set: { enabled in
+                            var ids = Set(disabledSourceIds.split(separator: ",").map(String.init))
+                            if enabled { ids.remove("\(source.id)") } else { ids.insert("\(source.id)") }
+                            disabledSourceIds = ids.sorted().joined(separator: ",")
+                        }
+                    ))
                 }
+                Text("iOS has no installable extensions - sources are compiled into the app. Hide the ones you don't use here.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Suwayomi server") {
+                TextField("Server URL", text: $suwayomiServerURL)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("Username", text: $suwayomiUsername)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("Password", text: $suwayomiPassword)
+                Text("The Suwayomi source reads your server's library. Credentials are stored on this device.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
             Section("Storage") {
                 LabeledContent("Local manga", value: "Documents/LocalManga")

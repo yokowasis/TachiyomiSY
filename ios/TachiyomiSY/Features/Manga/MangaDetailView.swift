@@ -55,10 +55,21 @@ private struct MangaDetailContent: View {
     @State private var showingCategories = false
     @State private var descriptionExpanded = false
     @State private var chapterFilter: ChapterFilter = .all
+    @State private var scanlatorFilter: String?
     @State private var downloading: Set<String> = []
     @State private var downloadMessage: String?
 
     private var source: (any Source)? { SourceManager.shared.source(id: manga.sourceId) }
+
+    private var scanlators: [String] {
+        Array(
+            Set(
+                manga.chapters
+                    .compactMap { $0.scanlator?.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+            )
+        ).sorted()
+    }
 
     private var chapters: [ChapterRecord] {
         var items = manga.sortedChapters
@@ -68,6 +79,9 @@ private struct MangaDetailContent: View {
         case .unread: items = items.filter { !$0.read }
         case .bookmarked: items = items.filter(\.bookmark)
         case .downloaded: items = items.filter { DownloadStore.isDownloaded(manga: manga, chapter: $0) }
+        }
+        if let scanlatorFilter {
+            items = items.filter { ($0.scanlator ?? "") == scanlatorFilter }
         }
         return items
     }
@@ -114,6 +128,12 @@ private struct MangaDetailContent: View {
                                 Label(chapter.read ? "Mark as unread" : "Mark as read", systemImage: "checkmark.circle")
                             }
                             Button {
+                                LibraryStore.markPreviousChaptersRead(manga: manga, chapter: chapter)
+                                try? context.save()
+                            } label: {
+                                Label("Mark previous chapters as read", systemImage: "checkmark.circle.fill")
+                            }
+                            Button {
                                 chapter.bookmark.toggle()
                                 try? context.save()
                             } label: { Label("Bookmark", systemImage: "bookmark") }
@@ -128,6 +148,14 @@ private struct MangaDetailContent: View {
                         Picker("Filter", selection: $chapterFilter) {
                             ForEach(ChapterFilter.allCases) { filter in
                                 Text(filter.label).tag(filter)
+                            }
+                        }
+                        if !scanlators.isEmpty {
+                            Picker("Scanlator", selection: $scanlatorFilter) {
+                                Text("All scanlators").tag(String?.none)
+                                ForEach(scanlators, id: \.self) { scanlator in
+                                    Text(scanlator).tag(String?.some(scanlator))
+                                }
                             }
                         }
                         Divider()
@@ -150,7 +178,9 @@ private struct MangaDetailContent: View {
         .listStyle(.plain)
         .refreshable { await refresh() }
         .task {
-            if manga.chapters.isEmpty { await refresh() }
+            // Tachiyomi refreshes details/chapters on open; this also keeps
+            // scanlators and synced read state current.
+            await refresh()
         }
         .overlay {
             if refreshing, manga.chapters.isEmpty { ProgressView() }
@@ -318,6 +348,9 @@ private struct MangaDetailContent: View {
                     }
                     if let scanlator = chapter.scanlator, !scanlator.isEmpty {
                         Text(scanlator)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(.quaternary, in: Capsule())
                     }
                 }
                 .font(.caption2)

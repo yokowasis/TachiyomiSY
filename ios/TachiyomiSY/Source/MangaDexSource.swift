@@ -52,6 +52,7 @@ final class MangaDexSource: Source {
                 "translatedLanguage[]": "en",
                 "order[chapter]": "asc",
                 "includeFutureUpdates": "0",
+                "includes[]": "scanlation_group",
             ])
             let data = (json["data"] as? [[String: Any]]) ?? []
             for item in data {
@@ -64,12 +65,14 @@ final class MangaDexSource: Source {
                 if let volume, !volume.isEmpty { name = "Vol. \(volume) \(name)" }
                 if !title.isEmpty { name += " - \(title)" }
                 let dateString = attributes["publishAt"] as? String ?? attributes["readableAt"] as? String
+                let scanlator = ((item["relationships"] as? [[String: Any]]) ?? [])
+                    .first { $0["type"] as? String == "scanlation_group" }?["attributes"] as? [String: Any]
                 chapters.append(
                     SourceChapter(
                         url: id,
                         name: name,
                         chapterNumber: chapterNumber,
-                        scanlator: nil,
+                        scanlator: scanlator?["name"] as? String,
                         dateUpload: dateString.flatMap(Self.parseDate)
                     )
                 )

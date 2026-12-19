@@ -31,6 +31,9 @@ struct SourceChapter {
     var chapterNumber: Double = -1
     var scanlator: String?
     var dateUpload: Date?
+    /// Read state reported by the source (used for two-way sync), when available.
+    var remoteRead: Bool?
+    var remoteLastPageRead: Int?
 }
 
 /// Where a reader page's bytes come from.
@@ -100,27 +103,49 @@ extension Source {
     }
 }
 
-/// Mirrors the source registry. Sources are statically registered here.
+/// Mirrors the source registry. Sources are statically registered here; on iOS
+/// there is no APK extension system, so "extensions" are native code. Visibility
+/// can be toggled in Settings (stored in UserDefaults).
 @Observable
 final class SourceManager {
     static let shared = SourceManager()
+    static let disabledSourceIdsKey = "disabledSourceIds"
 
-    let sources: [any Source]
+    let allSources: [any Source]
 
     private init() {
         // Local source first, then online sources (a native replacement for the
         // Android extension ecosystem).
-        self.sources = [
+        self.allSources = [
             LocalSource(),
             MangaDexSource(),
             MangaKSource(),
             KomikuSource(),
             GodaSource(),
+            SuwayomiSource(),
         ]
     }
 
+    /// Sources visible in Browse, honoring the Settings toggles.
+    var sources: [any Source] {
+        let disabled = Self.disabledSourceIds()
+        return allSources.filter { !disabled.contains($0.id) }
+    }
+
+    static func disabledSourceIds() -> Set<Int64> {
+        let raw = UserDefaults.standard.string(forKey: disabledSourceIdsKey) ?? ""
+        return Set(raw.split(separator: ",").compactMap { Int64($0) })
+    }
+
+    static func setEnabled(_ id: Int64, enabled: Bool) {
+        var ids = disabledSourceIds()
+        if enabled { ids.remove(id) } else { ids.insert(id) }
+        let value = ids.map(String.init).sorted().joined(separator: ",")
+        UserDefaults.standard.set(value, forKey: disabledSourceIdsKey)
+    }
+
     func source(id: Int64) -> (any Source)? {
-        sources.first { $0.id == id }
+        allSources.first { $0.id == id }
     }
 
     func source(for manga: MangaRecord) -> (any Source)? {

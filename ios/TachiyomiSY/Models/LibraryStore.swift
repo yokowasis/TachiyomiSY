@@ -62,6 +62,11 @@ enum LibraryStore {
                 chapter.scanlator = remote.scanlator
                 chapter.dateUpload = remote.dateUpload ?? chapter.dateUpload
                 chapter.sourceOrder = index
+                // Two-way sync: merge server read state (read is monotonic).
+                if remote.remoteRead == true { chapter.read = true }
+                if let remoteLastPage = remote.remoteLastPageRead {
+                    chapter.lastPageRead = max(chapter.lastPageRead, remoteLastPage)
+                }
             } else {
                 let chapter = ChapterRecord(
                     mangaKey: manga.key,
@@ -83,6 +88,7 @@ enum LibraryStore {
     static func markRead(_ chapter: ChapterRecord, read: Bool) {
         chapter.read = read
         if !read { chapter.lastPageRead = 0 }
+        pushChapterState(chapter, isRead: read, lastPageRead: chapter.lastPageRead)
     }
 
     /// Saves reader progress and records history. Marks the chapter read when the
@@ -100,6 +106,7 @@ enum LibraryStore {
             chapter.read = true
         }
         recordHistory(manga: manga, chapter: chapter, pageIndex: pageIndex, in: context)
+        pushChapterState(chapter, isRead: chapter.read, lastPageRead: pageIndex)
     }
 
     static func recordHistory(manga: MangaRecord, chapter: ChapterRecord, pageIndex: Int, in context: ModelContext) {
@@ -121,6 +128,34 @@ enum LibraryStore {
                 lastPageRead: pageIndex
             )
             context.insert(history)
+        }
+    }
+
+    static func markPreviousChaptersRead(manga: MangaRecord, chapter: ChapterRecord) {
+        let ordered = manga.sortedChapters
+        guard let index = ordered.firstIndex(where: { $0.key == chapter.key }) else { return }
+        var changedIds: [Int] = []
+        for earlier in ordered[..<index] where !earlier.read {
+            earlier.read = true
+            if let id = syncChapterId(earlier) { changedIds.append(id) }
+        }
+        if !changedIds.isEmpty {
+            Task { @MainActor in
+                SuwayomiSync.chaptersChanged(chapterIds: changedIds, isRead: true)
+            }
+        }
+    }
+
+    /// Chapter id when the chapter belongs to the Suwayomi source.
+    private static func syncChapterId(_ chapter: ChapterRecord) -> Int? {
+        guard chapter.manga?.sourceId == SuwayomiSource.sourceId else { return nil }
+        return SuwayomiSource.chapterId(from: chapter.url)
+    }
+
+    private static func pushChapterState(_ chapter: ChapterRecord, isRead: Bool?, lastPageRead: Int?) {
+        guard let chapterId = syncChapterId(chapter) else { return }
+        Task { @MainActor in
+            SuwayomiSync.chapterChanged(chapterId: chapterId, isRead: isRead, lastPageRead: lastPageRead)
         }
     }
 

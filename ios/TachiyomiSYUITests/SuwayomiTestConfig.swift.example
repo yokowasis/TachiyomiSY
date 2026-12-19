@@ -1,0 +1,13 @@
+import Foundation
+
+/// Copy this file to `SuwayomiTestConfig.swift` (gitignored) and fill in your
+/// server to run the Suwayomi integration tests. Without it those tests skip.
+enum SuwayomiTestConfig {
+    struct Config {
+        let serverURL: String
+        let username: String
+        let password: String
+    }
+
+    static let config: Config? = nil // Config(serverURL: "https://your-server", username: "user", password: "pass")
+}

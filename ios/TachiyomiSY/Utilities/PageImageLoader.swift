@@ -1,16 +1,17 @@
 import SwiftUI
 import UIKit
+import ImageIO
 
 /// Loads and caches reader pages and covers. Handles remote URLs, local files and
-/// entries inside CBZ/ZIP archives.
-@MainActor
+/// entries inside CBZ/ZIP archives. Not main-actor isolated: decoding and network
+/// work run off the main thread.
 final class PageImageLoader {
     static let shared = PageImageLoader()
 
     private let cache = NSCache<NSString, UIImage>()
 
     private init() {
-        cache.countLimit = 40
+        cache.countLimit = 60
     }
 
     func image(for page: PageImage) async throws -> UIImage {
@@ -28,17 +29,34 @@ final class PageImageLoader {
                 guard let fallback = Self.fallbackImageURL(for: url) else { throw error }
                 data = try await Self.fetch(fallback)
             }
-            image = UIImage(data: data)
+            image = Self.downsampledImage(from: data)
         case let .file(url):
-            image = UIImage(contentsOfFile: url.path)
+            image = (try? Data(contentsOf: url)).flatMap { Self.downsampledImage(from: $0) }
         case let .archiveEntry(archiveURL, entryName):
             let archive = try ZipArchive(url: archiveURL)
             let data = try archive.read(entryNamed: entryName)
-            image = UIImage(data: data)
+            image = Self.downsampledImage(from: data)
         }
         guard let image else { throw SourceError.message("Could not decode image") }
         cache.setObject(image, forKey: key)
         return image
+    }
+
+    /// Decodes once, at a bounded size, so huge webtoon pages don't stall scrolling.
+    private static func downsampledImage(from data: Data, maxPixelSize: Int = 2048) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return UIImage(data: data)
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+            return UIImage(cgImage: cgImage)
+        }
+        return UIImage(data: data)
     }
 
     func cachedImage(for page: PageImage) -> UIImage? {
@@ -49,6 +67,9 @@ final class PageImageLoader {
         var request = URLRequest(url: url)
         if let referer = referer(for: url) {
             request.setValue(referer, forHTTPHeaderField: "Referer")
+        }
+        if let authorization = SuwayomiSettings.authorization(for: url) {
+            request.setValue(authorization, forHTTPHeaderField: "Authorization")
         }
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, !(200 ..< 300).contains(http.statusCode) {

@@ -13,7 +13,12 @@ struct BrowseView: View {
 }
 
 struct BrowseSourcesList: View {
-    private let sources = SourceManager.shared.sources
+    @AppStorage(SourceManager.disabledSourceIdsKey) private var disabledSourceIds = ""
+
+    private var sources: [any Source] {
+        let disabled = Set(disabledSourceIds.split(separator: ",").compactMap { Int64($0) })
+        return SourceManager.shared.allSources.filter { !disabled.contains($0.id) }
+    }
 
     var body: some View {
         List {
