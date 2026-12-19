@@ -252,6 +252,30 @@ final class TachiyomiSYUITests: XCTestCase {
         attach("27-global-search")
     }
 
+    func testSuwayomiGlobalSearchOpensResult() throws {
+        try requireSuwayomiConfig()
+        app.tabBars.buttons["Browse"].tap()
+        app.buttons["globalSearchButton"].firstMatch.tap()
+        let field = app.searchFields.firstMatch
+        if !field.exists { app.swipeDown() }
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("hero has returned\n")
+
+        let result = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'globalResult.7300000000000000001'"))
+            .firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 150))
+        attach("28-global-search-suwayomi")
+        result.tap()
+
+        let chapterRow = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'chapterRow.'"))
+            .firstMatch
+        XCTAssertTrue(chapterRow.waitForExistence(timeout: 120), "Suwayomi global search result has no chapters")
+        attach("29-global-search-suwayomi-detail")
+    }
+
     private func attach(_ name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name

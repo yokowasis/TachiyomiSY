@@ -36,23 +36,54 @@ final class SuwayomiSource: Source {
 
     func mangaDetails(manga: SourceManga) async throws -> SourceManga {
         let mangaId = try mangaId(from: manga.url)
+        var node = try await mangaNode(id: mangaId)
+        if (node["initialized"] as? Bool) != true {
+            // Search results are stubs on the server; opening them fetches details.
+            _ = try? await Self.fetchMangaAndChapters(id: mangaId, fetchManga: true, fetchChapters: true)
+            node = try await mangaNode(id: mangaId)
+        }
+        var details = Self.manga(from: node)
+        details.url = manga.url
+        return details
+    }
+
+    private func mangaNode(id: Int) async throws -> [String: Any] {
         let data = try await SuwayomiAPI.graphQL(
             """
             query($id: Int!) {
               manga(id: $id) {
-                id title author artist description genre status thumbnailUrl sourceId url
+                id title author artist description genre status thumbnailUrl sourceId url initialized
               }
             }
             """,
-            variables: ["id": mangaId]
+            variables: ["id": id]
         )
         guard let node = data["manga"] as? [String: Any] else { throw SourceError.notFound }
-        return Self.manga(from: node)
+        return node
+    }
+
+    static func fetchMangaAndChapters(id: Int, fetchManga: Bool, fetchChapters: Bool) async throws {
+        _ = try await SuwayomiAPI.graphQL(
+            """
+            mutation($id: Int!) {
+              fetchMangaAndChapters(input: {id: $id, fetchManga: \(fetchManga), fetchChapters: \(fetchChapters)}) {
+                manga { id }
+              }
+            }
+            """,
+            variables: ["id": id]
+        )
     }
 
     func chapterList(manga: SourceManga) async throws -> [SourceChapter] {
         let mangaId = try mangaId(from: manga.url)
-        return try await Self.fetchChapters(mangaId: mangaId)
+        var chapters = try await Self.fetchChapters(mangaId: mangaId)
+        if chapters.isEmpty {
+            // The server hasn't fetched this entry's chapters yet.
+            _ = try? await Self.fetchMangaAndChapters(id: mangaId, fetchManga: false, fetchChapters: true)
+            chapters = try await Self.fetchChapters(mangaId: mangaId)
+        }
+        return chapters
     }
 
     static func fetchChapters(mangaId: Int) async throws -> [SourceChapter] {        let data = try await SuwayomiAPI.graphQL(

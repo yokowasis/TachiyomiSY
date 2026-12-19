@@ -56,7 +56,7 @@ struct TachiyomiSYApp: App {
         }
         // Sync state belongs to the deleted database; keeping it would make the
         // next sync look like every server entry was deleted locally.
-        for key in ["suwayomiLibrarySnapshot", "suwayomiLastAutoSync"] {
+        for key in ["suwayomiLibrarySnapshot", "suwayomiLastAutoSync", "suwayomiPendingDeletions"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
     }

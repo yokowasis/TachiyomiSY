@@ -153,22 +153,32 @@ final class TachiyomiSYTests: XCTestCase {
         let plan = SuwayomiLibrarySync.plan(
             serverIds: [1, 2, 3],
             lastIds: [1, 2, 4],
-            localFavorites: [1: true, 2: false, 4: true, 5: true]
+            localFavorites: [1: true, 2: false, 4: true, 5: true],
+            pendingDeletions: [2]
         )
         // 4 was synced before and is gone from the server -> un-favorite locally.
         XCTAssertEqual(plan.unfavoriteLocal, [4])
-        // 2 is on the server but no longer a local favorite -> delete on server.
+        // 2 has an explicit local deletion tombstone -> delete on server.
         XCTAssertEqual(plan.removeFromServer, [2])
         // 5 is a brand-new local favorite -> add to server.
         XCTAssertEqual(plan.pushAdditions, [5])
 
+        // Without a tombstone, un-favoriting locally doesn't delete on the server.
+        let noTombstone = SuwayomiLibrarySync.plan(
+            serverIds: [1, 2, 3],
+            lastIds: [1, 2, 4],
+            localFavorites: [1: true, 2: false, 4: true, 5: true],
+            pendingDeletions: []
+        )
+        XCTAssertTrue(noTombstone.removeFromServer.isEmpty)
+
         // A wiped database must never delete the server library.
-        let fresh = SuwayomiLibrarySync.plan(serverIds: [1, 2], lastIds: [1, 2], localFavorites: [:])
+        let fresh = SuwayomiLibrarySync.plan(serverIds: [1, 2], lastIds: [1, 2], localFavorites: [:], pendingDeletions: [])
         XCTAssertTrue(fresh.removeFromServer.isEmpty)
         XCTAssertTrue(fresh.unfavoriteLocal.isEmpty)
 
         // A missing local record (e.g. partial stale DB) doesn't delete server data.
-        let missing = SuwayomiLibrarySync.plan(serverIds: [1, 7], lastIds: [1, 7], localFavorites: [1: true])
+        let missing = SuwayomiLibrarySync.plan(serverIds: [1, 7], lastIds: [1, 7], localFavorites: [1: true], pendingDeletions: [])
         XCTAssertTrue(missing.removeFromServer.isEmpty)
     }
 

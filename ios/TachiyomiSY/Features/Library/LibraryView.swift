@@ -70,6 +70,7 @@ struct LibraryView: View {
                                 .accessibilityIdentifier("libraryManga.\(manga.key)")
                                 .contextMenu {
                                     Button {
+                                        SuwayomiLibrarySync.recordDeletion(manga: manga)
                                         manga.favorite = false
                                         try? context.save()
                                     } label: {

@@ -287,6 +287,7 @@ private struct MangaDetailContent: View {
                     }
                     Divider()
                     Button(role: .destructive) {
+                        SuwayomiLibrarySync.recordDeletion(manga: manga)
                         if manga.favorite {
                             manga.favorite = false
                         } else {

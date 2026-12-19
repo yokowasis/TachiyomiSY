@@ -27,28 +27,59 @@ enum SuwayomiLibrarySync {
 
     /// Manga ids known to be in the library after the last successful sync.
     private static let snapshotKey = "suwayomiLibrarySnapshot"
+    /// Explicit local deletions waiting to be pushed to the server.
+    static let pendingDeletionsKey = "suwayomiPendingDeletions"
+
+    static func pendingDeletions() -> Set<Int> {
+        Set(
+            (UserDefaults.standard.string(forKey: pendingDeletionsKey) ?? "")
+                .split(separator: ",")
+                .compactMap { Int($0) }
+        )
+    }
+
+    /// Records an explicit user deletion (unfavorite / delete) so the sync can
+    /// propagate exactly that - never an inferred one.
+    static func recordDeletion(manga: MangaRecord) {
+        guard manga.sourceId == SuwayomiSource.sourceId,
+              let id = Int(manga.url.components(separatedBy: "/").last ?? "")
+        else { return }
+        var ids = pendingDeletions()
+        ids.insert(id)
+        savePendingDeletions(ids)
+    }
+
+    static func clearPendingDeletion(_ id: Int) {
+        var ids = pendingDeletions()
+        ids.remove(id)
+        savePendingDeletions(ids)
+    }
+
+    private static func savePendingDeletions(_ ids: Set<Int>) {
+        UserDefaults.standard.set(ids.map(String.init).sorted().joined(separator: ","), forKey: pendingDeletionsKey)
+    }
 
     /// Pure decision step, unit tested.
     struct Plan {
         /// In the snapshot and gone from the server: un-favorite locally.
         var unfavoriteLocal: Set<Int> = []
-        /// In the snapshot and on the server, but gone locally: delete on server.
+        /// Tombstoned locally and still on the server: delete on server.
         var removeFromServer: Set<Int> = []
         /// New local favorites: add to the server.
         var pushAdditions: Set<Int> = []
     }
 
-    static func plan(serverIds: Set<Int>, lastIds: Set<Int>, localFavorites: [Int: Bool]) -> Plan {
+    static func plan(
+        serverIds: Set<Int>,
+        lastIds: Set<Int>,
+        localFavorites: [Int: Bool],
+        pendingDeletions: Set<Int>
+    ) -> Plan {
         var plan = Plan()
-        // A device with no Suwayomi records at all (fresh install, cleared data)
-        // must not interpret a stale snapshot as "everything was deleted
-        // locally" and wipe the server library. Pull-only in that case.
-        guard !localFavorites.isEmpty else { return plan }
         plan.unfavoriteLocal = lastIds.subtracting(serverIds).filter { localFavorites[$0] == true }
-        // Only an explicit local removal (record still exists, unfavorited)
-        // propagates to the server. A missing record is ambiguous - it could be
-        // a wiped install - so it never deletes server data.
-        plan.removeFromServer = lastIds.intersection(serverIds).filter { localFavorites[$0] == false }
+        // Only explicit user deletions are propagated. A stale or wiped database
+        // can therefore never delete the server library.
+        plan.removeFromServer = pendingDeletions.intersection(serverIds)
         plan.pushAdditions = Set(
             localFavorites.filter { $0.value }.map(\.key)
                 .filter { !serverIds.contains($0) && !lastIds.contains($0) }
@@ -83,7 +114,12 @@ enum SuwayomiLibrarySync {
                 }
             }
             let localFavorites = localById.mapValues(\.favorite)
-            let plan = Self.plan(serverIds: serverIds, lastIds: lastIds, localFavorites: localFavorites)
+            let plan = Self.plan(
+                serverIds: serverIds,
+                lastIds: lastIds,
+                localFavorites: localFavorites,
+                pendingDeletions: pendingDeletions()
+            )
 
             // 1. Server deletions -> local.
             for id in plan.unfavoriteLocal {
@@ -91,12 +127,13 @@ enum SuwayomiLibrarySync {
                 result.removedLocal += 1
             }
 
-            // 2. Local deletions -> server.
+            // 2. Explicit local deletions -> server.
             var removedOnServer: Set<Int> = []
             for id in plan.removeFromServer.sorted() {
                 if (try? await setServerLibrary(id: id, inLibrary: false)) != nil {
                     removedOnServer.insert(id)
                     result.removedServer += 1
+                    clearPendingDeletion(id)
                 }
             }
 
