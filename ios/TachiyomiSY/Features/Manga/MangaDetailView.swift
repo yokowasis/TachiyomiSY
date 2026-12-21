@@ -347,10 +347,12 @@ private struct MangaDetailContent: View {
     }
 
     private var continueLabel: String {
-        if let chapter = LibraryStore.lastReadChapter(for: manga, in: context) {
-            return "Continue · \(chapter.name)"
+        let hasProgress = LibraryStore.lastReadChapter(for: manga, in: context) != nil
+            || manga.chapters.contains { $0.read }
+        guard hasProgress, let chapter = LibraryStore.continueChapter(for: manga, in: context) else {
+            return "Start reading"
         }
-        return "Start reading"
+        return "Continue · \(chapter.name)"
     }
 
     private var statusText: String {

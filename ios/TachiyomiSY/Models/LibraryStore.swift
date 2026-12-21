@@ -185,10 +185,16 @@ enum LibraryStore {
         return manga.chapters.first { $0.key == history.chapterKey }
     }
 
-    /// Chapter the "Continue" button opens: the last read one, else the first unread.
+    /// Chapter the "Continue" button opens: the last read one while it isn't
+    /// finished, else the next unread chapter (or where you left off when
+    /// everything is read).
     static func continueChapter(for manga: MangaRecord, in context: ModelContext) -> ChapterRecord? {
-        lastReadChapter(for: manga, in: context)
-            ?? manga.sortedChapters.first { !$0.read }
-            ?? manga.sortedChapters.first
+        let lastRead = lastReadChapter(for: manga, in: context)
+        if let lastRead, !lastRead.read {
+            return lastRead
+        }
+        return manga.sortedChapters.first { !$0.read }
+            ?? lastRead
+            ?? manga.sortedChapters.last
     }
 }

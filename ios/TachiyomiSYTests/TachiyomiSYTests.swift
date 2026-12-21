@@ -96,10 +96,19 @@ final class TachiyomiSYTests: XCTestCase {
         }
         // The label must show the most recently read chapter, not the first one ever read.
         XCTAssertEqual(LibraryStore.lastReadChapter(for: manga, in: context)?.key, chapters[2].key)
+        // A partially read chapter is resumed.
+        XCTAssertEqual(LibraryStore.continueChapter(for: manga, in: context)?.key, chapters[2].key)
+
+        // Once it's finished, Continue moves to the next unread chapter instead of
+        // reopening a read one (the server may have marked later chapters read).
+        LibraryStore.saveProgress(manga: manga, chapter: chapters[2], pageIndex: 4, pageCount: 5, in: context)
+        XCTAssertTrue(chapters[2].read)
+        XCTAssertEqual(LibraryStore.continueChapter(for: manga, in: context)?.key, chapters[0].key)
 
         // Re-reading an older chapter makes it the most recent one again.
         LibraryStore.saveProgress(manga: manga, chapter: chapters[0], pageIndex: 2, pageCount: 5, in: context)
         XCTAssertEqual(LibraryStore.lastReadChapter(for: manga, in: context)?.key, chapters[0].key)
+        XCTAssertEqual(LibraryStore.continueChapter(for: manga, in: context)?.key, chapters[0].key)
     }
 
     @MainActor
