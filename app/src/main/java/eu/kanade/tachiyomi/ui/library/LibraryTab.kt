@@ -102,6 +102,8 @@ fun LibraryTab() {
                 else -> null
             },
         )
+        // A library refresh also syncs the Suwayomi server library.
+        scope.launch { runCatching { context.appGraph.suwayomiLibrarySync.sync() } }
         // SY <--
         scope.launch {
             val msgRes = when {

@@ -1,6 +1,7 @@
 package eu.kanade.domain.manga.interactor
 
 import dev.zacsweers.metro.Inject
+import eu.kanade.tachiyomi.source.suwayomi.SuwayomiTombstones
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -16,14 +17,28 @@ import kotlin.time.Instant
 class UpdateManga(
     private val mangaRepository: MangaRepository,
     private val fetchInterval: FetchInterval,
+    private val suwayomiTombstones: SuwayomiTombstones,
 ) {
 
     suspend fun await(mangaUpdate: MangaUpdate): Boolean {
+        recordSuwayomiDeletions(listOf(mangaUpdate))
         return mangaRepository.update(mangaUpdate)
     }
 
     suspend fun awaitAll(mangaUpdates: List<MangaUpdate>): Boolean {
+        recordSuwayomiDeletions(mangaUpdates)
         return mangaRepository.updateAll(mangaUpdates)
+    }
+
+    /**
+     * Removing a Suwayomi entry from the library is an explicit deletion: record it
+     * so the library sync propagates exactly that removal to the server.
+     */
+    private suspend fun recordSuwayomiDeletions(updates: List<MangaUpdate>) {
+        val removedIds = updates
+            .filter { it.isSet(MangaUpdate::favoriteAt) && it.favoriteAt == null }
+            .map { it.id }
+        if (removedIds.isNotEmpty()) suwayomiTombstones.record(removedIds)
     }
 
     // SY -->

@@ -58,6 +58,9 @@ import eu.kanade.tachiyomi.data.sync.SyncDataJob
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.NetworkPreferences
+import eu.kanade.tachiyomi.source.suwayomi.SuwayomiImageInterceptor
+import eu.kanade.tachiyomi.source.suwayomi.SuwayomiLibrarySync
+import eu.kanade.tachiyomi.source.suwayomi.SuwayomiSource
 import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
 import eu.kanade.tachiyomi.util.storage.CbzCrypto
 import eu.kanade.tachiyomi.util.system.DeviceUtil
@@ -76,6 +79,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 import logcat.LogPriority
 import logcat.LogcatLogger
 import mihon.app.di.AppGraph
@@ -133,6 +137,8 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
 
     @Inject private lateinit var sourceManager: Lazy<SourceManager>
 
+    @Inject private lateinit var suwayomiSource: SuwayomiSource
+
     @Inject private lateinit var widgetManager: WidgetManager
 
     @Inject private lateinit var migrations: Set<Migration>
@@ -141,6 +147,8 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
     @Inject private lateinit var syncPreferences: SyncPreferences
 
     @Inject private lateinit var pendingTombstones: PendingTombstones
+
+    @Inject private lateinit var suwayomiLibrarySync: Lazy<SuwayomiLibrarySync>
 
     @Inject private lateinit var storageManager: StorageManager
     // SY <--
@@ -251,6 +259,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
         if (syncPreferences.isSyncEnabled() && syncTriggerOpt.syncOnAppStart) {
             SyncDataJob.startNow(this@App)
         }
+        scope.launch { suwayomiLibrarySync.value.autoSyncIfNeeded() }
         // SY <--
 
         initializeMigrator()
@@ -276,7 +285,11 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
 
     override fun newImageLoader(context: Context): ImageLoader {
         return ImageLoader.Builder(this).apply {
-            val callFactoryLazy = lazy { networkHelper.value.client }
+            val callFactoryLazy = lazy {
+                networkHelper.value.client.newBuilder()
+                    .addInterceptor(SuwayomiImageInterceptor(suwayomiSource))
+                    .build()
+            }
             val coverCache = coverCache.value
             val sourceManager = sourceManager.value
             // SY -->

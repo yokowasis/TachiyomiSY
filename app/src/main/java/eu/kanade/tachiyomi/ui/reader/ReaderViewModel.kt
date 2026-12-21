@@ -956,7 +956,22 @@ class ReaderViewModel(
      */
     suspend fun loadNextChapter() {
         val nextChapter = state.value.viewerChapters?.nextChapter ?: return
+        markCurrentChapterRead()
         loadAdjacent(nextChapter)
+    }
+
+    /**
+     * Marks the chapter being left as read when moving to the next one, matching
+     * the iOS reader: the next-chapter button counts as finishing the chapter.
+     */
+    private suspend fun markCurrentChapterRead() {
+        if (incognitoMode) return
+        val readerChapter = state.value.currentChapter ?: return
+        if (readerChapter.chapter.read) return
+        // Update the in-memory chapter too, so a pending progress write can't
+        // overwrite the read flag with the old value.
+        readerChapter.update { it.copy(read = true) }
+        updateChapter.await(ChapterUpdate(readerChapter.chapter.id) { read = true })
     }
 
     /**

@@ -18,6 +18,7 @@ import eu.kanade.tachiyomi.source.online.all.Pururin
 import eu.kanade.tachiyomi.source.online.english.EightMuses
 import eu.kanade.tachiyomi.source.online.english.HentaiNexus
 import eu.kanade.tachiyomi.source.online.english.NineHentai
+import eu.kanade.tachiyomi.source.suwayomi.SuwayomiSource
 import exh.log.xLogD
 import exh.pref.DelegateSourcePreferences
 import exh.source.BlacklistedSources
@@ -56,6 +57,7 @@ class AndroidSourceManager(
     private val extensionManager: ExtensionManager,
     private val sourceRepository: StubSourceRepository,
     private val localSource: LocalSource,
+    private val suwayomiSource: SuwayomiSource,
     private val downloadManager: Lazy<DownloadManager>,
     // SY -->
     private val mergedSourceFactory: MergedSource.Factory,
@@ -95,7 +97,10 @@ class AndroidSourceManager(
                 // SY <--
                 .collectLatest { (extensions, enableExhentai) ->
                     val mutableMap = ConcurrentHashMap<Long, Source>(
-                        mapOf(LocalSource.ID to localSource),
+                        mapOf(
+                            LocalSource.ID to localSource,
+                            suwayomiSource.id to suwayomiSource,
+                        ),
                     )
 
                     mutableMap.apply {

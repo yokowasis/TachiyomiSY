@@ -56,6 +56,7 @@ import eu.kanade.tachiyomi.data.export.LibraryExporter.ExportOptions
 import eu.kanade.tachiyomi.data.sync.SyncDataJob
 import eu.kanade.tachiyomi.data.sync.SyncManager
 import eu.kanade.tachiyomi.data.sync.service.GoogleDriveSyncService
+import eu.kanade.tachiyomi.util.storage.SharedStorageExport
 import eu.kanade.tachiyomi.util.system.DeviceUtil
 import eu.kanade.tachiyomi.util.system.launchOrToast
 import eu.kanade.tachiyomi.util.system.startActivityOrToast
@@ -123,6 +124,7 @@ data object SettingsDataScreen : SearchableSettings {
         return listOf(
             getStorageLocationPref(storagePreferences = storagePreferences),
             Preference.PreferenceItem.InfoPreference(stringResource(MR.strings.pref_storage_location_info)),
+            getExposeStoragePref(storagePreferences = storagePreferences),
 
             getBackupAndRestoreGroup(backupPreferences = backupPreferences),
             getDataGroup(),
@@ -190,6 +192,38 @@ data object SettingsDataScreen : SearchableSettings {
             title = stringResource(MR.strings.pref_storage_location),
             subtitle = storageLocationText(storagePreferences.baseStorageDirectory),
             onClick = { pickStorageLocation.launchOrToast(context, null) },
+        )
+    }
+
+    /**
+     * App storage is private by default (Android 11+ hides it from file managers).
+     * This copies it into the shared Downloads folder on demand.
+     */
+    @Composable
+    private fun getExposeStoragePref(
+        storagePreferences: StoragePreferences,
+    ): Preference.PreferenceItem.TextPreference {
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        return Preference.PreferenceItem.TextPreference(
+            title = "Expose files to file managers",
+            subtitle = "Copy downloads and local manga to the shared Downloads folder",
+            onClick = {
+                scope.launch {
+                    val base = UniFile.fromUri(
+                        context,
+                        storagePreferences.baseStorageDirectory.get().toUri(),
+                    )
+                    val copied = SharedStorageExport.export(
+                        context,
+                        mapOf(
+                            "downloads" to base?.createDirectory("downloads"),
+                            "local" to base?.createDirectory("local"),
+                        ),
+                    )
+                    context.toast("Copied $copied file(s) to Downloads/TachiyomiSY")
+                }
+            },
         )
     }
 
