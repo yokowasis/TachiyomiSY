@@ -16,12 +16,15 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         var temp: String
         var pageCount: Int
         var done: Set<Int>
+        var failed: Set<Int> = []
+        var attempts: [Int: Int] = [:]
     }
 
     private struct PageInfo: Codable {
         var job: String
         var index: Int
         var file: String
+        var url: String
     }
 
     private let lock = NSLock()
@@ -111,12 +114,16 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         lock.unlock()
 
         for page in pages {
-            let task = session.downloadTask(with: PageImageLoader.request(for: page.url))
-            let info = PageInfo(job: job.id, index: page.index, file: String(format: "%03d.jpg", page.index + 1))
-            task.taskDescription = (try? JSONEncoder().encode(info)).flatMap { String(data: $0, encoding: .utf8) }
-            task.resume()
+            enqueue(page: PageInfo(job: job.id, index: page.index, file: String(format: "%03d.jpg", page.index + 1), url: page.url.absoluteString))
         }
         return job.id
+    }
+
+    private func enqueue(page: PageInfo) {
+        guard let url = URL(string: page.url) else { return }
+        let task = session.downloadTask(with: PageImageLoader.request(for: url))
+        task.taskDescription = (try? JSONEncoder().encode(page)).flatMap { String(data: $0, encoding: .utf8) }
+        task.resume()
     }
 
     private static func savedIndices(in directory: URL) -> Set<Int> {
@@ -217,10 +224,12 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         }
         lock.unlock()
 
+        guard PageImageLoader.isValidImage(contentsOf: location) else {
+            let status = (downloadTask.response as? HTTPURLResponse)?.statusCode
+            retryOrSkip(info, error: SourceError.message("Page \(info.index + 1): HTTP \(status ?? 0)"))
+            return
+        }
         do {
-            guard PageImageLoader.isValidImage(contentsOf: location) else {
-                throw SourceError.message("Page \(info.index + 1) is not an image")
-            }
             let temp = URL(fileURLWithPath: job.temp)
             try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
             let target = temp.appendingPathComponent(info.file)
@@ -229,17 +238,49 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
 
             lock.lock()
             jobs[info.job]?.done.insert(info.index)
-            let complete = jobs[info.job].map { $0.done.count >= $0.pageCount } ?? false
+            let complete = jobs[info.job].map { $0.done.count + $0.failed.count >= $0.pageCount } ?? false
             lock.unlock()
             if complete { finalize(info.job, error: nil) }
         } catch {
-            finalize(info.job, error: error)
+            retryOrSkip(info, error: error)
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error, let info = Self.pageInfo(task) else { return }
-        finalize(info.job, error: error)
+        retryOrSkip(info, error: error)
+    }
+
+    /// Retries a failed page a few times, then gives up on it and keeps the
+    /// rest of the chapter (a single broken page shouldn't lose the download).
+    private func retryOrSkip(_ info: PageInfo, error: Error) {
+        lock.lock()
+        guard jobs[info.job] != nil else {
+            lock.unlock()
+            return
+        }
+        let attempts = (jobs[info.job]?.attempts[info.index] ?? 0) + 1
+        jobs[info.job]?.attempts[info.index] = attempts
+        if attempts <= 2 {
+            lock.unlock()
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(attempts) * 2_000_000_000)
+                guard !Task.isCancelled else { return }
+                self?.enqueue(page: info)
+            }
+            return
+        }
+        jobs[info.job]?.failed.insert(info.index)
+        guard let job = jobs[info.job] else {
+            lock.unlock()
+            return
+        }
+        let complete = job.done.count + job.failed.count >= job.pageCount
+        let nothingSaved = job.done.isEmpty
+        lock.unlock()
+        if complete {
+            finalize(job.id, error: nothingSaved ? error : nil)
+        }
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

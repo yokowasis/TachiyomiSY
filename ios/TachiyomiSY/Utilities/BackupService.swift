@@ -128,6 +128,15 @@ enum DownloadStore {
                 }
             }
         }
+        // Leftovers of downloads that never completed (app killed mid-way).
+        let tmp = rootDirectory.appendingPathComponent(".tmp", isDirectory: true)
+        let leftovers = (try? fileManager.contentsOfDirectory(at: tmp, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for item in leftovers {
+            let modified = (try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if Date().timeIntervalSince(modified) > 24 * 60 * 60 {
+                try? fileManager.removeItem(at: item)
+            }
+        }
     }
 
     static func delete(manga: MangaRecord, chapter: ChapterRecord) {
