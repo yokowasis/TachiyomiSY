@@ -37,6 +37,11 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         configuration.isDiscretionary = false
         configuration.sessionSendsLaunchEvents = true
         configuration.httpMaximumConnectionsPerHost = 3
+        // A suspended app can leave a page transferring for a long time; the
+        // 60 s defaults would fail it with "The request timed out".
+        configuration.timeoutIntervalForRequest = 3600
+        configuration.timeoutIntervalForResource = 60 * 60 * 24 * 7
+        configuration.waitsForConnectivity = true
         session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
         if let data = UserDefaults.standard.data(forKey: Self.jobsKey),
            let stored = try? JSONDecoder().decode([StoredJob].self, from: data) {

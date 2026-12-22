@@ -109,8 +109,10 @@ final class DownloadQueue {
                 guard let source = SourceManager.shared.source(for: item.manga) else {
                     throw SourceError.notFound
                 }
-                let pages = try await source.pageList(chapter: item.chapter.toSourceChapter())
-                _ = try await DownloadStore.download(manga: item.manga, chapter: item.chapter, pages: pages)
+                let pages = try await withRetry { try await source.pageList(chapter: item.chapter.toSourceChapter()) }
+                _ = try await withRetry {
+                    try await DownloadStore.download(manga: item.manga, chapter: item.chapter, pages: pages)
+                }
                 completedCount += 1
             } catch is CancellationError {
                 break
@@ -128,5 +130,26 @@ final class DownloadQueue {
         isRunning = false
         runTask = nil
         persist()
+    }
+
+    /// Retries transient network failures (timeouts while the app was
+    /// suspended, lost connections) before giving up on a chapter.
+    private func withRetry<T>(attempts: Int = 3, _ operation: () async throws -> T) async throws -> T {
+        var remaining = attempts
+        while true {
+            do {
+                return try await operation()
+            } catch {
+                remaining -= 1
+                guard remaining > 0, Self.isTransient(error) else { throw error }
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
+
+    private static func isTransient(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        return [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost]
+            .contains(urlError.code)
     }
 }
