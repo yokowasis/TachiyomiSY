@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct TachiyomiSYApp: App {
     @AppStorage("appTheme") private var appTheme = 0
+    @UIApplicationDelegateAdaptor(DownloadAppDelegate.self) private var appDelegate
 
     private let container: ModelContainer
 
@@ -58,7 +59,7 @@ struct TachiyomiSYApp: App {
         }
         // Sync state belongs to the deleted database; keeping it would make the
         // next sync look like every server entry was deleted locally.
-        for key in ["suwayomiLibrarySnapshot", "suwayomiLastAutoSync", "suwayomiPendingDeletions"] {
+        for key in ["suwayomiLibrarySnapshot", "suwayomiLastAutoSync", "suwayomiPendingDeletions", "downloadQueuePending", "backgroundDownloadJobs"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
     }
@@ -90,7 +91,10 @@ struct RootView: View {
                 .tabItem { Label("More", systemImage: "ellipsis.circle") }
                 .tag(4)
         }
-        .task { await autoSyncIfNeeded() }
+        .task {
+            DownloadQueue.shared.restore(in: context)
+            await autoSyncIfNeeded()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 Task { await autoSyncIfNeeded() }

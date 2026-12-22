@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftData
 
 /// Sequential download queue shared by the whole app, mirroring the Android
 /// app's DownloadManager: chapters are queued and saved one at a time, so bulk
@@ -14,6 +15,14 @@ final class DownloadQueue {
         let chapter: ChapterRecord
         var id: String { chapter.key }
     }
+
+    /// Queue entries persisted across launches (records can't be encoded).
+    private struct StoredItem: Codable {
+        var manga: PersistentIdentifier
+        var chapter: PersistentIdentifier
+    }
+
+    private static let storedItemsKey = "downloadQueuePending"
 
     private(set) var pending: [Item] = []
     private(set) var active: Item?
@@ -39,6 +48,7 @@ final class DownloadQueue {
             added += 1
         }
         guard added > 0 else { return }
+        persist()
         start()
     }
 
@@ -47,11 +57,38 @@ final class DownloadQueue {
         if active?.chapter.key == chapterKey {
             runTask?.cancel()
         }
+        persist()
     }
 
     func cancelAll() {
         pending.removeAll()
         runTask?.cancel()
+        persist()
+    }
+
+    /// Re-queues downloads interrupted by the app being terminated. Chapters
+    /// that finished in the background are skipped (they're downloaded now).
+    func restore(in context: ModelContext) {
+        guard active == nil, pending.isEmpty else { return }
+        guard let data = UserDefaults.standard.data(forKey: Self.storedItemsKey),
+              let items = try? JSONDecoder().decode([StoredItem].self, from: data) else { return }
+        UserDefaults.standard.removeObject(forKey: Self.storedItemsKey)
+        for item in items {
+            guard let manga = context.model(for: item.manga) as? MangaRecord,
+                  let chapter = context.model(for: item.chapter) as? ChapterRecord else { continue }
+            enqueue([chapter], manga: manga)
+        }
+    }
+
+    private func persist() {
+        let items = ([active].compactMap { $0 } + pending).map {
+            StoredItem(manga: $0.manga.persistentModelID, chapter: $0.chapter.persistentModelID)
+        }
+        if items.isEmpty {
+            UserDefaults.standard.removeObject(forKey: Self.storedItemsKey)
+        } else if let data = try? JSONEncoder().encode(items) {
+            UserDefaults.standard.set(data, forKey: Self.storedItemsKey)
+        }
     }
 
     private func start() {
@@ -67,6 +104,7 @@ final class DownloadQueue {
             if Task.isCancelled { break }
             let item = pending.removeFirst()
             active = item
+            persist()
             do {
                 guard let source = SourceManager.shared.source(for: item.manga) else {
                     throw SourceError.notFound
@@ -81,6 +119,7 @@ final class DownloadQueue {
                 lastError = "\(item.chapter.name): \(error.localizedDescription)"
             }
             active = nil
+            persist()
         }
         if Task.isCancelled {
             pending.removeAll()
@@ -88,5 +127,6 @@ final class DownloadQueue {
         active = nil
         isRunning = false
         runTask = nil
+        persist()
     }
 }

@@ -49,40 +49,60 @@ enum DownloadStore {
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
         do {
-            var saved = 0
+            var remote: [(index: Int, url: URL)] = []
             for page in pages {
                 try Task.checkCancellation()
-                let data: Data
                 switch page.image {
                 case let .remote(url):
-                    data = try await PageImageLoader.fetchData(url)
+                    remote.append((page.index, url))
                 case let .file(url):
-                    data = try Data(contentsOf: url)
+                    try save(try Data(contentsOf: url), page: page, to: temp)
                 case let .archiveEntry(archiveURL, entryName):
-                    data = try ZipArchive(url: archiveURL).read(entryNamed: entryName)
+                    try save(try ZipArchive(url: archiveURL).read(entryNamed: entryName), page: page, to: temp)
                 }
-                // Sources sometimes answer with an error page; never store that
-                // as a page image.
-                guard PageImageLoader.isValidImage(data) else {
-                    throw SourceError.message("Page \(page.index + 1) is not an image")
-                }
-                let filename = String(format: "%03d.jpg", page.index + 1)
-                try data.write(to: temp.appendingPathComponent(filename))
-                saved += 1
             }
-            try Task.checkCancellation()
-            try Data().write(to: temp.appendingPathComponent(markerName))
-            try? FileManager.default.removeItem(at: destination)
-            try FileManager.default.createDirectory(
-                at: destination.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try FileManager.default.moveItem(at: temp, to: destination)
-            return saved
+            if remote.isEmpty {
+                try finishDownload(temp: temp, destination: destination)
+            } else {
+                // Remote pages go through the background session so the
+                // chapter finishes even if the app gets suspended or killed.
+                try await BackgroundDownloadSession.shared.download(
+                    destination: destination,
+                    temp: temp,
+                    pages: remote,
+                    pageCount: pages.count
+                )
+            }
+            return pages.count
         } catch {
-            try? FileManager.default.removeItem(at: temp)
+            discardDownload(temp: temp)
             throw error
         }
+    }
+
+    private static func save(_ data: Data, page: SourcePage, to temp: URL) throws {
+        // Sources sometimes answer with an error page; never store that as a
+        // page image.
+        guard PageImageLoader.isValidImage(data) else {
+            throw SourceError.message("Page \(page.index + 1) is not an image")
+        }
+        let filename = String(format: "%03d.jpg", page.index + 1)
+        try data.write(to: temp.appendingPathComponent(filename))
+    }
+
+    /// Marks the temp folder complete and moves it into place.
+    static func finishDownload(temp: URL, destination: URL) throws {
+        try Data().write(to: temp.appendingPathComponent(markerName))
+        try? FileManager.default.removeItem(at: destination)
+        try FileManager.default.createDirectory(
+            at: destination.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.moveItem(at: temp, to: destination)
+    }
+
+    static func discardDownload(temp: URL) {
+        try? FileManager.default.removeItem(at: temp)
     }
 
     /// One-time cleanup of downloads written before pages were validated: keeps

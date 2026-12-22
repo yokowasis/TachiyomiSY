@@ -95,6 +95,15 @@ final class PageImageLoader {
     /// handling the reader uses (Suwayomi and some CDNs reject anonymous
     /// requests).
     static func fetchData(_ url: URL) async throws -> Data {
+        let (data, response) = try await URLSession.shared.data(for: request(for: url))
+        if let http = response as? HTTPURLResponse, !(200 ..< 300).contains(http.statusCode) {
+            throw SourceError.message("Image HTTP \(http.statusCode)")
+        }
+        return data
+    }
+
+    /// Request for a remote image, including the headers image hosts require.
+    static func request(for url: URL) -> URLRequest {
         var request = URLRequest(url: url)
         if let referer = referer(for: url) {
             request.setValue(referer, forHTTPHeaderField: "Referer")
@@ -102,11 +111,7 @@ final class PageImageLoader {
         if let authorization = SuwayomiSettings.authorization(for: url) {
             request.setValue(authorization, forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200 ..< 300).contains(http.statusCode) {
-            throw SourceError.message("Image HTTP \(http.statusCode)")
-        }
-        return data
+        return request
     }
 
     /// Whether the bytes are a decodable image (a server error page saved as
