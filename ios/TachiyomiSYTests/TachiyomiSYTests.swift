@@ -152,6 +152,33 @@ final class TachiyomiSYTests: XCTestCase {
     }
 
     @MainActor
+    func testDownloadRejectsNonImagePages() async throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let manga = LibraryStore.upsertManga(SourceManga(url: "Bad Download", title: "Bad Download"), sourceId: 0, favorite: true, in: context)
+        LibraryStore.syncChapters([SourceChapter(url: "c1", name: "Chapter 1")], for: manga, in: context)
+        let chapter = try XCTUnwrap(manga.chapters.first)
+        DownloadStore.delete(manga: manga, chapter: chapter)
+        defer { DownloadStore.delete(manga: manga, chapter: chapter) }
+
+        // A server error page saved with a .jpg name must not count as a page.
+        let bogus = FileManager.default.temporaryDirectory.appendingPathComponent("bogus-page.jpg")
+        try Data("<html>404 Not Found</html>".utf8).write(to: bogus)
+        defer { try? FileManager.default.removeItem(at: bogus) }
+
+        do {
+            _ = try await DownloadStore.download(
+                manga: manga,
+                chapter: chapter,
+                pages: [SourcePage(index: 0, image: .file(bogus))]
+            )
+            XCTFail("Expected the download to fail")
+        } catch {}
+        XCTAssertFalse(DownloadStore.isDownloaded(manga: manga, chapter: chapter))
+        XCTAssertNil(DownloadStore.localPages(manga: manga, chapter: chapter))
+    }
+
+    @MainActor
     func testChapterSyncAppliesRemoteReadState() throws {
         let container = try makeContainer()
         let context = container.mainContext

@@ -22,6 +22,8 @@ struct TachiyomiSYApp: App {
             fatalError("Could not create the model container: \(error)")
         }
         LocalSource().seedSampleIfNeeded()
+        // Cleans up chapters saved before page data was validated.
+        Task.detached(priority: .utility) { DownloadStore.migrateLegacyDownloads() }
     }
 
     var body: some Scene {

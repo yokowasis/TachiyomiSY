@@ -7,6 +7,11 @@ import UniformTypeIdentifiers
 /// Documents/Downloads/<manga>/<chapter>/001.jpg, mirroring the app's download
 /// cache layout.
 enum DownloadStore {
+    /// Written last inside a chapter folder; only marked folders count as
+    /// downloaded, so a partial or failed download is never used.
+    private static let markerName = ".complete"
+    private static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "gif"]
+
     static var rootDirectory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Downloads", isDirectory: true)
@@ -19,17 +24,16 @@ enum DownloadStore {
     }
 
     static func isDownloaded(manga: MangaRecord, chapter: ChapterRecord) -> Bool {
-        let directory = directory(for: manga, chapter: chapter)
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        return !files.isEmpty
+        FileManager.default.fileExists(atPath: directory(for: manga, chapter: chapter).appendingPathComponent(markerName).path)
     }
 
-    /// Locally saved pages, if the chapter has been downloaded.
+    /// Locally saved pages, if the chapter has been fully downloaded.
     static func localPages(manga: MangaRecord, chapter: ChapterRecord) -> [SourcePage]? {
+        guard isDownloaded(manga: manga, chapter: chapter) else { return nil }
         let directory = directory(for: manga, chapter: chapter)
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         let images = files
-            .filter { ["jpg", "jpeg", "png", "webp", "gif"].contains($0.pathExtension.lowercased()) }
+            .filter { imageExtensions.contains($0.pathExtension.lowercased()) }
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
         guard !images.isEmpty else { return nil }
         return images.enumerated().map { SourcePage(index: $0.offset, image: .file($0.element)) }
@@ -51,18 +55,23 @@ enum DownloadStore {
                 let data: Data
                 switch page.image {
                 case let .remote(url):
-                    let (remoteData, _) = try await URLSession.shared.data(from: url)
-                    data = remoteData
+                    data = try await PageImageLoader.fetchData(url)
                 case let .file(url):
                     data = try Data(contentsOf: url)
                 case let .archiveEntry(archiveURL, entryName):
                     data = try ZipArchive(url: archiveURL).read(entryNamed: entryName)
+                }
+                // Sources sometimes answer with an error page; never store that
+                // as a page image.
+                guard PageImageLoader.isValidImage(data) else {
+                    throw SourceError.message("Page \(page.index + 1) is not an image")
                 }
                 let filename = String(format: "%03d.jpg", page.index + 1)
                 try data.write(to: temp.appendingPathComponent(filename))
                 saved += 1
             }
             try Task.checkCancellation()
+            try Data().write(to: temp.appendingPathComponent(markerName))
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.createDirectory(
                 at: destination.deletingLastPathComponent(),
@@ -76,6 +85,31 @@ enum DownloadStore {
         }
     }
 
+    /// One-time cleanup of downloads written before pages were validated: keeps
+    /// folders whose first page is a real image (and marks them complete) and
+    /// removes the rest.
+    static func migrateLegacyDownloads() {
+        let fileManager = FileManager.default
+        let mangaDirs = (try? fileManager.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil)) ?? []
+        for mangaDir in mangaDirs where !mangaDir.lastPathComponent.hasPrefix(".") {
+            let chapterDirs = (try? fileManager.contentsOfDirectory(at: mangaDir, includingPropertiesForKeys: nil)) ?? []
+            for chapterDir in chapterDirs {
+                let marker = chapterDir.appendingPathComponent(markerName)
+                if fileManager.fileExists(atPath: marker.path) { continue }
+                let files = (try? fileManager.contentsOfDirectory(at: chapterDir, includingPropertiesForKeys: nil)) ?? []
+                let firstImage = files
+                    .filter { imageExtensions.contains($0.pathExtension.lowercased()) }
+                    .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+                    .first
+                if let firstImage, PageImageLoader.isValidImage(contentsOf: firstImage) {
+                    try? Data().write(to: marker)
+                } else {
+                    try? fileManager.removeItem(at: chapterDir)
+                }
+            }
+        }
+    }
+
     static func delete(manga: MangaRecord, chapter: ChapterRecord) {
         try? FileManager.default.removeItem(at: directory(for: manga, chapter: chapter))
     }
@@ -86,7 +120,8 @@ enum DownloadStore {
         let mangaDirs = (try? FileManager.default.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil)) ?? []
         for mangaDir in mangaDirs where !mangaDir.lastPathComponent.hasPrefix(".") {
             let chapterDirs = (try? FileManager.default.contentsOfDirectory(at: mangaDir, includingPropertiesForKeys: nil)) ?? []
-            for chapterDir in chapterDirs {
+            for chapterDir in chapterDirs
+            where FileManager.default.fileExists(atPath: chapterDir.appendingPathComponent(markerName).path) {
                 let files = (try? FileManager.default.contentsOfDirectory(at: chapterDir, includingPropertiesForKeys: [.fileSizeKey])) ?? []
                 let size = files.reduce(Int64(0)) { total, file in
                     total + Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)

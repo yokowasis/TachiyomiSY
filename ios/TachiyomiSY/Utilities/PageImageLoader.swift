@@ -37,11 +37,11 @@ final class PageImageLoader {
                 data = cached
             } else {
                 do {
-                    data = try await Self.fetch(url)
+                    data = try await Self.fetchData(url)
                 } catch {
                     // qvzr image hosts are flaky; the extension retries on a fallback host.
                     guard let fallback = Self.fallbackImageURL(for: url) else { throw error }
-                    data = try await Self.fetch(fallback)
+                    data = try await Self.fetchData(fallback)
                 }
                 diskCache.store(data, for: url)
             }
@@ -91,7 +91,10 @@ final class PageImageLoader {
         cache.object(forKey: page.cacheKey as NSString)
     }
 
-    private static func fetch(_ url: URL) async throws -> Data {
+    /// Raw bytes for a remote image, with the same Referer/Authorization
+    /// handling the reader uses (Suwayomi and some CDNs reject anonymous
+    /// requests).
+    static func fetchData(_ url: URL) async throws -> Data {
         var request = URLRequest(url: url)
         if let referer = referer(for: url) {
             request.setValue(referer, forHTTPHeaderField: "Referer")
@@ -104,6 +107,18 @@ final class PageImageLoader {
             throw SourceError.message("Image HTTP \(http.statusCode)")
         }
         return data
+    }
+
+    /// Whether the bytes are a decodable image (a server error page saved as
+    /// .jpg would not be).
+    static func isValidImage(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        return CGImageSourceGetCount(source) > 0
+    }
+
+    static func isValidImage(contentsOf url: URL) -> Bool {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return false }
+        return CGImageSourceGetCount(source) > 0
     }
 
     /// MangaK's image CDNs reject requests without the site as Referer.
