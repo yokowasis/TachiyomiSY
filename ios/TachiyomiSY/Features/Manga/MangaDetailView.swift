@@ -135,6 +135,9 @@ private struct MangaDetailContent: View {
                                 try? context.save()
                             } label: { Label("Bookmark", systemImage: "bookmark") }
                             downloadButton(chapter)
+                            Button {
+                                downloadQueue.enqueue(chaptersFrom(chapter), manga: manga)
+                            } label: { Label("Download this & after", systemImage: "arrow.down.circle") }
                         }
                 }
             } header: {
@@ -461,6 +464,13 @@ private struct MangaDetailContent: View {
                 .filter { !DownloadStore.isDownloaded(manga: manga, chapter: $0) }
                 .prefix(count)
         )
+    }
+
+    /// The chapter and every later one, in reading order, for bulk downloads.
+    private func chaptersFrom(_ chapter: ChapterRecord) -> [ChapterRecord] {
+        let ordered = manga.sortedChapters
+        guard let index = ordered.firstIndex(where: { $0.key == chapter.key }) else { return [chapter] }
+        return Array(ordered[index...])
     }
 }
 

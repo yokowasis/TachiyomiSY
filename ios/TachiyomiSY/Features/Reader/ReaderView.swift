@@ -161,7 +161,7 @@ struct ReaderView: View {
                     }
                 }
 
-                if showUI, switchingChapter || (!loading && !pages.isEmpty) {
+                if showUI, !(errorText != nil && pages.isEmpty) {
                     controls
                         .transition(.opacity)
                 }
@@ -371,6 +371,7 @@ struct ReaderView: View {
                     }
                 )
                 .tint(.white)
+                .disabled(pages.isEmpty)
                 Button {
                     goToNextChapter()
                 } label: {
@@ -378,7 +379,7 @@ struct ReaderView: View {
                 }
                 .disabled(!canGoNextChapter)
             }
-            Text("\(currentPage + 1) / \(pages.count)")
+            Text(pages.isEmpty ? " " : "\(currentPage + 1) / \(pages.count)")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.white.opacity(0.8))
         }
@@ -690,19 +691,26 @@ struct ReaderView: View {
     // MARK: - Data
 
     private func loadInitialPages() async {
+        loadGeneration += 1
+        let generation = loadGeneration
         loading = true
         errorText = nil
         do {
             let loaded = try await loadPages(for: chapter)
+            guard generation == loadGeneration, !Task.isCancelled else { return }
             pages = loaded
             spans = [ChapterSpan(chapter: chapter, start: 0, count: loaded.count)]
             currentPage = min(max(0, chapter.lastPageRead), max(0, loaded.count - 1))
             sliderValue = Double(currentPage)
             preloadNeighbours()
+            preloadNextChapterIfNeeded()
         } catch {
+            guard generation == loadGeneration else { return }
             errorText = error.localizedDescription
         }
-        loading = false
+        if generation == loadGeneration {
+            loading = false
+        }
     }
 
     private func loadPages(for chapter: ChapterRecord) async throws -> [SourcePage] {
