@@ -177,6 +177,28 @@ private struct MangaDetailContent: View {
         }
         .listStyle(.plain)
         .refreshable { await refresh() }
+        .contentMargins(.bottom, 64, for: .scrollContent)
+        .overlay(alignment: .bottomTrailing) {
+            // Same floating button as the Android manga screen.
+            if hasUnreadChapters {
+                Button {
+                    if let chapter = LibraryStore.continueChapter(for: manga, in: context) {
+                        open(chapter)
+                    }
+                } label: {
+                    Label(resumeLabel, systemImage: "play.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .background(Color.accentColor, in: Capsule())
+                        .foregroundStyle(.white)
+                        .shadow(radius: 6, y: 3)
+                }
+                .padding(.trailing, 16)
+                .padding(.bottom, 12)
+                .accessibilityIdentifier("resumeReading")
+            }
+        }
         .task {
             // Tachiyomi refreshes details/chapters on open; this also keeps
             // scanlators and synced read state current.
@@ -356,6 +378,16 @@ private struct MangaDetailContent: View {
             return "Start reading"
         }
         return "Continue · \(chapter.name)"
+    }
+
+    private var hasUnreadChapters: Bool {
+        manga.chapters.contains { !$0.read }
+    }
+
+    /// Android's floating button says Resume once something has been read,
+    /// Start otherwise.
+    private var resumeLabel: String {
+        manga.chapters.contains { $0.read } ? "Resume" : "Start"
     }
 
     private var statusText: String {
