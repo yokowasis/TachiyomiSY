@@ -57,9 +57,20 @@ struct ReaderView: View {
     @State private var sliderValue: Double = 0
     @State private var showUI = true
     @State private var scrollTarget: Int?
+    @State private var restoringScroll = false
     @State private var saveTask: Task<Void, Never>?
-    @State private var jumpToNextAfterLoad = false
     @State private var nextChapterPreload: Task<Void, Never>?
+    @State private var chapterLoadTask: Task<Void, Never>?
+    @State private var appendTask: Task<Void, Never>?
+    @State private var prefetchTasks: [String: Task<Void, Never>] = [:]
+    /// Page lists already fetched this session, so switching back and forth
+    /// doesn't hit the source again.
+    @State private var pageListCache: [String: [SourcePage]] = [:]
+    /// Bumped whenever a chapter switch supersedes the running load; older
+    /// loads check it before touching the reader state.
+    @State private var loadGeneration = 0
+    /// A Next/Previous press is loading a chapter in place (controls stay up).
+    @State private var switchingChapter = false
 
     struct ChapterSpan {
         let chapter: ChapterRecord
@@ -79,15 +90,24 @@ struct ReaderView: View {
 
     private var lastLoadedChapter: ChapterRecord { spans.last?.chapter ?? chapter }
 
-    private var nextChapter: ChapterRecord? {
-        guard let index = orderedChapters.firstIndex(where: { $0.key == lastLoadedChapter.key }),
+    /// Chapter after the one being read - what Next opens.
+    private var nextChapter: ChapterRecord? { chapterNeighbour(after: chapter) }
+
+    /// Chapter before the one being read - what Previous opens.
+    private var previousChapter: ChapterRecord? { chapterNeighbour(before: chapter) }
+
+    /// Chapter after the last loaded one - what continuous mode appends.
+    private var appendChapter: ChapterRecord? { chapterNeighbour(after: lastLoadedChapter) }
+
+    private func chapterNeighbour(after target: ChapterRecord) -> ChapterRecord? {
+        guard let index = orderedChapters.firstIndex(where: { $0.key == target.key }),
               index + 1 < orderedChapters.count
         else { return nil }
         return orderedChapters[index + 1]
     }
 
-    private var previousChapter: ChapterRecord? {
-        guard let index = orderedChapters.firstIndex(where: { $0.key == chapter.key }), index > 0 else { return nil }
+    private func chapterNeighbour(before target: ChapterRecord) -> ChapterRecord? {
+        guard let index = orderedChapters.firstIndex(where: { $0.key == target.key }), index > 0 else { return nil }
         return orderedChapters[index - 1]
     }
 
@@ -104,7 +124,7 @@ struct ReaderView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                if loading {
+                if loading, !switchingChapter {
                     ProgressView().tint(.white)
                 } else if let errorText, pages.isEmpty {
                     VStack(spacing: 12) {
@@ -121,7 +141,7 @@ struct ReaderView: View {
                             .tint(.gray)
                     }
                     .padding()
-                } else if pages.isEmpty {
+                } else if pages.isEmpty, !switchingChapter {
                     Text("No pages found").foregroundStyle(.white)
                 } else {
                     readerContent
@@ -131,7 +151,17 @@ struct ReaderView: View {
                         }
                 }
 
-                if showUI, !loading, !pages.isEmpty {
+                if switchingChapter {
+                    VStack(spacing: 8) {
+                        ProgressView().tint(.white)
+                        Text("Loading \(chapter.name)…")
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.8))
+                            .lineLimit(1)
+                    }
+                }
+
+                if showUI, switchingChapter || (!loading && !pages.isEmpty) {
                     controls
                         .transition(.opacity)
                 }
@@ -144,11 +174,15 @@ struct ReaderView: View {
         }
         .onDisappear {
             persistProgress()
+            cancelInFlightWork()
             UIApplication.shared.isIdleTimerDisabled = false
         }
         .onChange(of: modeRaw) { _, _ in
             // Chapter spans only make sense within one mode; reload the visible chapter.
             let visible = chapter(at: currentPage)
+            cancelInFlightWork()
+            loadGeneration += 1
+            switchingChapter = false
             chapter = visible
             pages = []
             spans = []
@@ -207,7 +241,13 @@ struct ReaderView: View {
             }
             .onChange(of: scrollTarget) { _, target in
                 guard let target else { return }
-                withAnimation { proxy.scrollTo(target, anchor: .top) }
+                if restoringScroll {
+                    // Content above was dropped; put the page back without animating.
+                    proxy.scrollTo(target, anchor: .bottom)
+                    restoringScroll = false
+                } else {
+                    withAnimation { proxy.scrollTo(target, anchor: .top) }
+                }
                 scrollTarget = nil
             }
         }
@@ -223,7 +263,7 @@ struct ReaderView: View {
                     .foregroundStyle(.white.opacity(0.8))
             }
             .padding()
-        } else if nextChapter == nil, !pages.isEmpty {
+        } else if appendChapter == nil, !pages.isEmpty {
             Text("End of series")
                 .font(.footnote)
                 .foregroundStyle(.white.opacity(0.6))
@@ -404,42 +444,97 @@ struct ReaderView: View {
     }
 
     private var canGoPreviousChapter: Bool {
-        if mode.isContinuous, let index = visibleSpanIndex, index > 0 { return true }
-        return previousChapter != nil
+        previousChapter != nil
     }
 
     private var canGoNextChapter: Bool {
-        if mode.isContinuous, let index = visibleSpanIndex, index + 1 < spans.count { return true }
-        return nextChapter != nil
+        mode.isContinuous ? nextChapter != nil : (currentPage < pages.count - 1 || nextChapter != nil)
     }
 
     private func goToPreviousChapter() {
-        if mode.isContinuous, let index = visibleSpanIndex, index > 0 {
-            let target = spans[index - 1].start
-            currentPage = target
-            scrollTarget = target
-            updateVisibleChapter()
-            scheduleSave()
+        if mode.isContinuous {
+            if let previousChapter { skip(to: previousChapter) }
             return
         }
         if let previousChapter { openChapter(previousChapter) }
     }
 
     private func goToNextChapter() {
-        if mode.isContinuous, let index = visibleSpanIndex {
-            if index + 1 < spans.count {
-                let target = spans[index + 1].start
-                currentPage = target
-                scrollTarget = target
-                updateVisibleChapter()
-                scheduleSave()
-            } else if nextChapter != nil {
-                jumpToNextAfterLoad = true
-                appendNextChapterIfNeeded(force: true)
-            }
+        if mode.isContinuous {
+            if let nextChapter { skip(to: nextChapter) }
             return
         }
         if let nextChapter { openChapter(nextChapter) }
+    }
+
+    /// Replaces the reader stack with `target` in continuous modes: everything
+    /// in flight is cancelled, the current pages are dropped, and the new
+    /// chapter loads at the top with no scrolling. Repeated presses keep
+    /// skipping because `chapter` changes synchronously.
+    private func skip(to target: ChapterRecord) {
+        guard target.key != chapter.key else { return }
+        saveTask?.cancel()
+        saveTask = nil
+        persistProgress()
+        // Skipping past a chapter counts as reading it.
+        LibraryStore.markRead(chapter(at: currentPage), read: true)
+        try? context.save()
+
+        cancelInFlightWork()
+        loadGeneration += 1
+        let generation = loadGeneration
+
+        chapter = target
+        pages = []
+        spans = []
+        errorText = nil
+        loading = true
+        switchingChapter = true
+        currentPage = 0
+        sliderValue = 0
+        scrollTarget = nil
+
+        chapterLoadTask = Task {
+            await loadChapter(target, generation: generation)
+        }
+    }
+
+    private func loadChapter(_ target: ChapterRecord, generation: Int) async {
+        defer {
+            if generation == loadGeneration {
+                loading = false
+                switchingChapter = false
+            }
+        }
+        do {
+            let loaded = try await loadPages(for: target)
+            guard generation == loadGeneration, !Task.isCancelled else { return }
+            guard !loaded.isEmpty else {
+                errorText = "No pages found"
+                return
+            }
+            pages = loaded
+            spans = [ChapterSpan(chapter: target, start: 0, count: loaded.count)]
+            currentPage = 0
+            sliderValue = 0
+            preloadNeighbours()
+            preloadNextChapterIfNeeded()
+        } catch {
+            guard generation == loadGeneration, !Task.isCancelled else { return }
+            errorText = error.localizedDescription
+        }
+    }
+
+    private func cancelInFlightWork() {
+        chapterLoadTask?.cancel()
+        chapterLoadTask = nil
+        appendTask?.cancel()
+        appendTask = nil
+        nextChapterPreload?.cancel()
+        nextChapterPreload = nil
+        for task in prefetchTasks.values { task.cancel() }
+        prefetchTasks.removeAll()
+        loadingMore = false
     }
 
     /// Switches chapters in place (paged modes). The chapter being left is marked
@@ -479,24 +574,25 @@ struct ReaderView: View {
             updateVisibleChapter()
             scheduleSave()
         }
-        prefetch(after: page.index)
-        if page.index >= pages.count - 5 {
+        prefetch(after: currentPage)
+        if currentPage >= pages.count - 5 {
             appendNextChapterIfNeeded()
         }
     }
 
     /// Seamlessly appends the next chapter's pages in continuous modes.
-    private func appendNextChapterIfNeeded(force: Bool = false) {
-        guard mode.isContinuous, !loadingMore else { return }
-        if !force, errorText != nil { return }
-        guard let next = nextChapter else { return }
+    private func appendNextChapterIfNeeded() {
+        guard mode.isContinuous, !loadingMore, !switchingChapter else { return }
+        if errorText != nil { return }
+        guard let next = appendChapter else { return }
         loadingMore = true
+        let generation = loadGeneration
         let previousChapterRecord = lastLoadedChapter
-        Task {
+        appendTask = Task {
             defer { loadingMore = false }
             do {
                 let loaded = try await loadPages(for: next)
-                guard !loaded.isEmpty else { return }
+                guard generation == loadGeneration, !Task.isCancelled, !loaded.isEmpty else { return }
                 let start = pages.count
                 spans.append(ChapterSpan(chapter: next, start: start, count: loaded.count))
                 pages.append(contentsOf: loaded.enumerated().map {
@@ -504,21 +600,16 @@ struct ReaderView: View {
                 })
                 LibraryStore.markRead(previousChapterRecord, read: true)
                 try? context.save()
-                if jumpToNextAfterLoad, let last = spans.last {
-                    currentPage = last.start
-                    scrollTarget = last.start
-                    updateVisibleChapter()
-                    jumpToNextAfterLoad = false
-                }
+                preloadNextChapterIfNeeded()
             } catch {
-                jumpToNextAfterLoad = false
+                guard generation == loadGeneration, !Task.isCancelled else { return }
                 errorText = "Could not load next chapter: \(error.localizedDescription)"
             }
         }
     }
 
     private func prefetch(after index: Int, count: Int = 8) {
-        guard !pages.isEmpty else { return }
+        guard !pages.isEmpty, index >= 0, index < pages.count else { return }
         var targets: [Int] = []
         if index > 0 { targets.append(index - 1) }
         let upper = min(index + count, pages.count - 1)
@@ -526,8 +617,16 @@ struct ReaderView: View {
             targets.append(contentsOf: (index + 1) ... upper)
         }
         for next in targets {
-            let image = pages[next].image
-            Task { _ = try? await PageImageLoader.shared.image(for: image) }
+            prefetchImage(pages[next].image)
+        }
+    }
+
+    private func prefetchImage(_ image: PageImage) {
+        let key = image.cacheKey
+        guard prefetchTasks[key] == nil else { return }
+        prefetchTasks[key] = Task {
+            _ = try? await PageImageLoader.shared.image(for: image)
+            prefetchTasks[key] = nil
         }
     }
 
@@ -535,18 +634,18 @@ struct ReaderView: View {
         let targets = [currentPage - 1, currentPage + 1, currentPage + 2, currentPage + 3]
             .filter { $0 >= 0 && $0 < pages.count }
         for index in targets {
-            let image = pages[index].image
-            Task { _ = try? await PageImageLoader.shared.image(for: image) }
+            prefetchImage(pages[index].image)
         }
     }
 
     /// Warms up the next chapter while the end of the current one gets close,
-    /// like the Android app's next-chapter preload.
+    /// like the Android app's next-chapter preload. The page list is kept in
+    /// `pageListCache`, so pressing Next is then only an image load.
     private func preloadNextChapterIfNeeded() {
-        guard !mode.isContinuous, nextChapterPreload == nil, let nextChapter else { return }
+        guard nextChapterPreload == nil, let nextChapter else { return }
         nextChapterPreload = Task {
             guard let loaded = try? await loadPages(for: nextChapter) else { return }
-            for page in loaded.prefix(3) {
+            for page in loaded.prefix(5) {
                 _ = try? await PageImageLoader.shared.image(for: page.image)
             }
         }
@@ -563,8 +662,29 @@ struct ReaderView: View {
     }
 
     private func updateVisibleChapter() {
-        guard let span = span(for: currentPage), span.chapter.key != chapter.key else { return }
-        chapter = span.chapter
+        guard let span = span(for: currentPage) else { return }
+        if span.chapter.key != chapter.key {
+            chapter = span.chapter
+        }
+        trimScrollback()
+    }
+
+    /// Continuous modes append chapters forever. Keep at most one chapter
+    /// behind the visible one, so `pages` (and the reader's memory) doesn't
+    /// grow without bound.
+    private func trimScrollback() {
+        guard mode.isContinuous, let visible = visibleSpanIndex, visible > 1 else { return }
+        let dropCount = visible - 1
+        let removedCount = spans.prefix(dropCount).reduce(0) { $0 + $1.count }
+        guard removedCount > 0 else { return }
+        spans.removeFirst(dropCount)
+        pages.removeFirst(removedCount)
+        pages = pages.enumerated().map { SourcePage(index: $0.offset, image: $0.element.image) }
+        spans = spans.map { ChapterSpan(chapter: $0.chapter, start: $0.start - removedCount, count: $0.count) }
+        currentPage = max(0, currentPage - removedCount)
+        sliderValue = Double(currentPage)
+        restoringScroll = true
+        scrollTarget = currentPage
     }
 
     // MARK: - Data
@@ -586,11 +706,19 @@ struct ReaderView: View {
     }
 
     private func loadPages(for chapter: ChapterRecord) async throws -> [SourcePage] {
-        if let local = DownloadStore.localPages(manga: manga, chapter: chapter) {
-            return local
+        if let cached = pageListCache[chapter.key] {
+            return cached
         }
-        guard let source = SourceManager.shared.source(for: manga) else { throw SourceError.notFound }
-        return try await source.pageList(chapter: chapter.toSourceChapter())
+        let loaded: [SourcePage]
+        if let local = DownloadStore.localPages(manga: manga, chapter: chapter) {
+            loaded = local
+        } else {
+            guard let source = SourceManager.shared.source(for: manga) else { throw SourceError.notFound }
+            loaded = try await source.pageList(chapter: chapter.toSourceChapter())
+        }
+        if pageListCache.count > 20 { pageListCache.removeAll() }
+        pageListCache[chapter.key] = loaded
+        return loaded
     }
 
     private func scheduleSave() {
