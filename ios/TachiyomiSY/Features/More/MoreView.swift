@@ -139,6 +139,9 @@ struct DownloadsView: View {
         List {
             if queue.isRunning || !queue.pending.isEmpty {
                 Section("Downloading") {
+                    Button("Cancel all downloads", role: .destructive) {
+                        queue.cancelAll()
+                    }
                     if let active = queue.active {
                         HStack(spacing: 8) {
                             ProgressView()
@@ -157,9 +160,6 @@ struct DownloadsView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                    }
-                    Button("Cancel all downloads", role: .destructive) {
-                        queue.cancelAll()
                     }
                 }
             }
