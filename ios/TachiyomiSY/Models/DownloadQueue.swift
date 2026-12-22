@@ -32,6 +32,10 @@ final class DownloadQueue {
     private(set) var isRunning = false
 
     @ObservationIgnored private var runTask: Task<Void, Never>?
+    @ObservationIgnored private var prefetchTask: Task<Void, Never>?
+    /// Page lists fetched ahead, so the next chapter can start while the app
+    /// is suspended (no network call needed for it).
+    @ObservationIgnored private var pageListCache: [String: [SourcePage]] = [:]
 
     private init() {}
 
@@ -50,6 +54,7 @@ final class DownloadQueue {
         guard added > 0 else { return }
         persist()
         start()
+        prefetchUpcomingPageLists()
     }
 
     func cancel(chapterKey: String) {
@@ -106,10 +111,7 @@ final class DownloadQueue {
             active = item
             persist()
             do {
-                guard let source = SourceManager.shared.source(for: item.manga) else {
-                    throw SourceError.notFound
-                }
-                let pages = try await withRetry { try await source.pageList(chapter: item.chapter.toSourceChapter()) }
+                let pages = try await withRetry { try await pageList(for: item.chapter) }
                 _ = try await withRetry {
                     try await DownloadStore.download(manga: item.manga, chapter: item.chapter, pages: pages)
                 }
@@ -122,6 +124,7 @@ final class DownloadQueue {
             }
             active = nil
             persist()
+            prefetchUpcomingPageLists()
         }
         if Task.isCancelled {
             pending.removeAll()
@@ -130,6 +133,37 @@ final class DownloadQueue {
         isRunning = false
         runTask = nil
         persist()
+    }
+
+    /// Page list for a chapter, served from the prefetch cache when possible
+    /// so a queued chapter can start without the app being awake for network.
+    private func pageList(for chapter: ChapterRecord) async throws -> [SourcePage] {
+        if let cached = pageListCache[chapter.key] { return cached }
+        guard let manga = pending.first(where: { $0.chapter.key == chapter.key })?.manga
+            ?? active?.manga
+        else { throw SourceError.notFound }
+        guard let source = SourceManager.shared.source(for: manga) else { throw SourceError.notFound }
+        let pages = try await source.pageList(chapter: chapter.toSourceChapter())
+        if pageListCache.count > 20 { pageListCache.removeAll() }
+        pageListCache[chapter.key] = pages
+        return pages
+    }
+
+    /// Fetches the page lists of the next few queued chapters in the
+    /// background, so downloads can chain while the app is suspended.
+    private func prefetchUpcomingPageLists() {
+        guard prefetchTask == nil, !pending.isEmpty else { return }
+        prefetchTask = Task {
+            defer { prefetchTask = nil }
+            for item in pending.prefix(2) where pageListCache[item.chapter.key] == nil {
+                if Task.isCancelled { return }
+                guard let source = SourceManager.shared.source(for: item.manga) else { continue }
+                if let pages = try? await source.pageList(chapter: item.chapter.toSourceChapter()) {
+                    if pageListCache.count > 20 { pageListCache.removeAll() }
+                    pageListCache[item.chapter.key] = pages
+                }
+            }
+        }
     }
 
     /// Retries transient network failures (timeouts while the app was
