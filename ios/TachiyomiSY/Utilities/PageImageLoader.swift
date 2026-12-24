@@ -18,6 +18,8 @@ final class PageImageLoader {
     private let cache = NSCache<NSString, UIImage>()
     private let archives = ArchiveCache()
     private let diskCache: PageDiskCache
+    private let inflightLock = NSLock()
+    private var inflight: [String: Task<UIImage, Error>] = [:]
 
     private init() {
         cache.countLimit = 150
@@ -26,10 +28,36 @@ final class PageImageLoader {
     }
 
     func image(for page: PageImage) async throws -> UIImage {
-        let key = page.cacheKey as NSString
-        if let cached = cache.object(forKey: key) { return cached }
+        let key = page.cacheKey
+        if let cached = cache.object(forKey: key as NSString) { return cached }
 
-        let image: UIImage?
+        // Coalesce callers asking for the same page (visible view + prefetch,
+        // or repeated scroll ticks) into one decode instead of decoding the
+        // same huge webtoon image several times in parallel.
+        let load: Task<UIImage, Error> = {
+            inflightLock.lock()
+            defer { inflightLock.unlock() }
+            if let existing = inflight[key] { return existing }
+            let task = Task.detached(priority: .userInitiated) { [self] () throws -> UIImage in
+                defer {
+                    inflightLock.lock()
+                    inflight[key] = nil
+                    inflightLock.unlock()
+                }
+                guard let image = try await decodeImage(for: page) else {
+                    throw SourceError.message("Could not decode image")
+                }
+                let cost = (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)
+                cache.setObject(image, forKey: key as NSString, cost: cost)
+                return image
+            }
+            inflight[key] = task
+            return task
+        }()
+        return try await load.value
+    }
+
+    private func decodeImage(for page: PageImage) async throws -> UIImage? {
         switch page {
         case let .remote(url):
             let data: Data
@@ -45,18 +73,14 @@ final class PageImageLoader {
                 }
                 diskCache.store(data, for: url)
             }
-            image = Self.downsampledImage(from: data)
+            return Self.downsampledImage(from: data)
         case let .file(url):
-            image = (try? Data(contentsOf: url)).flatMap { Self.downsampledImage(from: $0) }
+            return (try? Data(contentsOf: url)).flatMap { Self.downsampledImage(from: $0) }
         case let .archiveEntry(archiveURL, entryName):
             let archive = try archives.archive(at: archiveURL)
             let data = try archive.read(entryNamed: entryName)
-            image = Self.downsampledImage(from: data)
+            return Self.downsampledImage(from: data)
         }
-        guard let image else { throw SourceError.message("Could not decode image") }
-        let cost = (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)
-        cache.setObject(image, forKey: key, cost: cost)
-        return image
     }
 
     /// Decodes once at bounded width, so huge webtoon pages don't stall
@@ -200,47 +224,72 @@ struct CachedImage<Placeholder: View>: View {
     let page: PageImage?
     var contentMode: ContentMode = .fill
     var loadedIdentifier: String?
+    var isActive: Bool = true
     @ViewBuilder var placeholder: () -> Placeholder
 
     @State private var image: UIImage?
     @State private var failed = false
+    /// Kept after the bitmap is released so an offscreen page keeps its
+    /// height and the scroll position doesn't jump when its view is reused.
+    @State private var aspectRatio: CGFloat?
 
     init(
         page: PageImage?,
         contentMode: ContentMode = .fill,
         loadedIdentifier: String? = nil,
+        isActive: Bool = true,
         @ViewBuilder placeholder: @escaping () -> Placeholder
     ) {
         self.page = page
         self.contentMode = contentMode
         self.loadedIdentifier = loadedIdentifier
+        self.isActive = isActive
         self.placeholder = placeholder
+    }
+
+    private var loadID: String {
+        "\(page?.cacheKey ?? "none")|\(isActive ? 1 : 0)"
     }
 
     var body: some View {
         Group {
-            if let image {
+            if isActive, let image {
                 Image(uiImage: image)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
                     .accessibilityIdentifier(loadedIdentifier ?? "")
-            } else if failed {
+            } else if failed, isActive {
                 placeholder()
                     .overlay(Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary))
+            } else if let aspectRatio, !isActive {
+                placeholder()
+                    .aspectRatio(aspectRatio, contentMode: .fit)
             } else {
                 placeholder()
             }
         }
-        .task(id: page?.cacheKey) {
-            guard let page else { return }
+        .task(id: loadID) {
+            guard isActive, let page else { return }
             if let cached = PageImageLoader.shared.cachedImage(for: page) {
+                aspectRatio = cached.size.width / max(1, cached.size.height)
                 image = cached
                 return
             }
             do {
-                image = try await PageImageLoader.shared.image(for: page)
+                let loaded = try await PageImageLoader.shared.image(for: page)
+                guard isActive else { return }
+                aspectRatio = loaded.size.width / max(1, loaded.size.height)
+                image = loaded
+                failed = false
             } catch {
+                guard isActive else { return }
                 failed = true
+            }
+        }
+        .onChange(of: isActive) { _, active in
+            if !active {
+                image = nil
+                failed = false
             }
         }
     }

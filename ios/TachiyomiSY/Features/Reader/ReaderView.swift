@@ -64,9 +64,12 @@ struct ReaderView: View {
     @State private var pendingScrollReset: Task<Void, Never>?
     @State private var saveTask: Task<Void, Never>?
     @State private var nextChapterPreload: Task<Void, Never>?
+    @State private var preloadedNextChapterKey: String?
     @State private var chapterLoadTask: Task<Void, Never>?
     @State private var appendTask: Task<Void, Never>?
-    @State private var prefetchTasks: [String: Task<Void, Never>] = [:]
+    /// Runs prefetch decodes serially. Kept as a reference type so queue
+    /// bookkeeping never invalidates the view while scrolling.
+    @State private var prefetcher = ReaderPrefetcher()
     /// Page lists already fetched this session, so switching back and forth
     /// doesn't hit the source again.
     @State private var pageListCache: [String: [SourcePage]] = [:]
@@ -239,7 +242,7 @@ struct ReaderView: View {
         .tabViewStyle(.page(indexDisplayMode: .never))
         .onChange(of: currentPage) { _, _ in
             scheduleSave()
-            preloadNeighbours()
+            prefetch(after: currentPage)
             if currentPage >= pages.count - 3 {
                 preloadNextChapterIfNeeded()
             }
@@ -252,7 +255,11 @@ struct ReaderView: View {
                 ScrollView {
                     LazyVStack(spacing: mode == .webtoon ? 0 : 8) {
                         ForEach(pages) { page in
-                            pageView(page, fitWidth: mode == .webtoon)
+                            pageView(
+                                page,
+                                fitWidth: mode == .webtoon,
+                                isActive: page.index >= currentPage - 1 && page.index <= currentPage + 3
+                            )
                                 .id(page.index)
                                 .background(
                                     GeometryReader { pageGeometry in
@@ -315,8 +322,13 @@ struct ReaderView: View {
         }
     }
 
-    private func pageView(_ page: SourcePage, fitWidth: Bool) -> some View {
-        CachedImage(page: page.image, contentMode: .fit, loadedIdentifier: "readerPageImage") {
+    private func pageView(_ page: SourcePage, fitWidth: Bool, isActive: Bool = true) -> some View {
+        CachedImage(
+            page: page.image,
+            contentMode: .fit,
+            loadedIdentifier: "readerPageImage",
+            isActive: isActive
+        ) {
             ZStack {
                 Color.black
                 ProgressView().tint(.white)
@@ -559,8 +571,7 @@ struct ReaderView: View {
             spans = [ChapterSpan(chapter: target, start: 0, count: loaded.count)]
             currentPage = 0
             sliderValue = 0
-            preloadNeighbours()
-            preloadNextChapterIfNeeded()
+            prefetch(after: currentPage)
         } catch {
             guard generation == loadGeneration, !Task.isCancelled else { return }
             errorText = error.localizedDescription
@@ -577,8 +588,8 @@ struct ReaderView: View {
         pendingScrollReset?.cancel()
         pendingScrollReset = nil
         pendingScrollTarget = nil
-        for task in prefetchTasks.values { task.cancel() }
-        prefetchTasks.removeAll()
+        preloadedNextChapterKey = nil
+        prefetcher.cancel()
         loadingMore = false
     }
 
@@ -589,6 +600,7 @@ struct ReaderView: View {
         saveTask?.cancel()
         nextChapterPreload?.cancel()
         nextChapterPreload = nil
+        preloadedNextChapterKey = nil
         persistProgress()
         LibraryStore.markRead(chapter, read: true)
         try? context.save()
@@ -683,8 +695,8 @@ struct ReaderView: View {
             updateVisibleChapter()
             syncSliderToCurrentPage()
             scheduleSave()
+            prefetch(after: currentPage)
         }
-        prefetch(after: currentPage)
         if currentPage >= pages.count - 5 {
             appendNextChapterIfNeeded()
         }
@@ -710,7 +722,6 @@ struct ReaderView: View {
                 })
                 LibraryStore.markRead(previousChapterRecord, read: true)
                 try? context.save()
-                preloadNextChapterIfNeeded()
             } catch {
                 guard generation == loadGeneration, !Task.isCancelled else { return }
                 errorText = "Could not load next chapter: \(error.localizedDescription)"
@@ -718,44 +729,33 @@ struct ReaderView: View {
         }
     }
 
-    private func prefetch(after index: Int, count: Int = 8) {
+    /// Warms upcoming pages nearest-first in one serial queue. A new page
+    /// replaces the queue instead of stacking parallel decodes of huge pages.
+    private func prefetch(after index: Int, count: Int = 4) {
         guard !pages.isEmpty, index >= 0, index < pages.count else { return }
         var targets: [Int] = []
-        if index > 0 { targets.append(index - 1) }
         let upper = min(index + count, pages.count - 1)
         if index + 1 <= upper {
             targets.append(contentsOf: (index + 1) ... upper)
         }
-        for next in targets {
-            prefetchImage(pages[next].image)
-        }
+        if index > 0 { targets.append(index - 1) }
+        prefetcher.start(targets.map { pages[$0].image })
     }
 
-    private func prefetchImage(_ image: PageImage) {
-        let key = image.cacheKey
-        guard prefetchTasks[key] == nil else { return }
-        prefetchTasks[key] = Task {
-            _ = try? await PageImageLoader.shared.image(for: image)
-            prefetchTasks[key] = nil
-        }
-    }
-
-    private func preloadNeighbours() {
-        let targets = [currentPage - 1, currentPage + 1, currentPage + 2, currentPage + 3]
-            .filter { $0 >= 0 && $0 < pages.count }
-        for index in targets {
-            prefetchImage(pages[index].image)
-        }
-    }
-
-    /// Warms up the next chapter while the end of the current one gets close,
-    /// like the Android app's next-chapter preload. The page list is kept in
-    /// `pageListCache`, so pressing Next is then only an image load.
+    /// Warms up the next chapter only when the end of a paged chapter is
+    /// close. The page list is kept in `pageListCache`, so pressing Next is
+    /// then only an image load. Continuous modes append the next chapter
+    /// through `appendNextChapterIfNeeded` instead.
     private func preloadNextChapterIfNeeded() {
-        guard nextChapterPreload == nil, let nextChapter else { return }
+        guard !mode.isContinuous, let nextChapter,
+              preloadedNextChapterKey != nextChapter.key else { return }
+        preloadedNextChapterKey = nextChapter.key
+        nextChapterPreload?.cancel()
         nextChapterPreload = Task {
-            guard let loaded = try? await loadPages(for: nextChapter) else { return }
-            for page in loaded.prefix(5) {
+            defer { nextChapterPreload = nil }
+            guard let loaded = try? await loadPages(for: nextChapter), !Task.isCancelled else { return }
+            for page in loaded.prefix(3) {
+                if Task.isCancelled { return }
                 _ = try? await PageImageLoader.shared.image(for: page.image)
             }
         }
@@ -816,8 +816,7 @@ struct ReaderView: View {
             if mode.isContinuous, currentPage > 0 {
                 markPendingScroll(currentPage)
             }
-            preloadNeighbours()
-            preloadNextChapterIfNeeded()
+            prefetch(after: currentPage)
         } catch {
             guard generation == loadGeneration else { return }
             errorText = error.localizedDescription
@@ -874,5 +873,35 @@ private struct VisiblePageFramesKey: PreferenceKey {
 
     static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
         value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+
+/// Serial prefetch queue for the reader. The task decodes at most one warm-up
+/// image at a time and drops images the memory cache already holds; replacing
+/// or cancelling it never writes SwiftUI state, so scrolling preference
+/// updates cannot bounce back into another prefetch pass.
+@MainActor
+private final class ReaderPrefetcher {
+    private var task: Task<Void, Never>?
+
+    func start(_ images: [PageImage]) {
+        task?.cancel()
+        guard !images.isEmpty else {
+            task = nil
+            return
+        }
+        task = Task {
+            for image in images {
+                if Task.isCancelled { return }
+                if PageImageLoader.shared.cachedImage(for: image) != nil { continue }
+                _ = try? await PageImageLoader.shared.image(for: image)
+            }
+        }
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
     }
 }
