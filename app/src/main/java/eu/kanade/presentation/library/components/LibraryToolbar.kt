@@ -2,6 +2,10 @@ package eu.kanade.presentation.library.components
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -11,6 +15,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
@@ -19,6 +24,7 @@ import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.FilterList
 import mihon.icons.materialsymbols.rounded.FlipToBack
 import mihon.icons.materialsymbols.rounded.SelectAll
+import mihon.icons.materialsymbols.rounded.Sync
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.sy.SYMR
 import tachiyomi.presentation.core.components.Pill
@@ -38,6 +44,8 @@ fun LibraryToolbar(
     onClickGlobalUpdate: () -> Unit,
     onClickOpenRandomManga: () -> Unit,
     // SY -->
+    onClickSuwayomiSync: () -> Unit,
+    isSuwayomiSyncing: Boolean,
     onClickSyncNow: () -> Unit,
     onClickSyncExh: (() -> Unit)?,
     isSyncEnabled: Boolean,
@@ -62,6 +70,8 @@ fun LibraryToolbar(
         onClickGlobalUpdate = onClickGlobalUpdate,
         onClickOpenRandomManga = onClickOpenRandomManga,
         // SY -->
+        onClickSuwayomiSync = onClickSuwayomiSync,
+        isSuwayomiSyncing = isSuwayomiSyncing,
         onClickSyncNow = onClickSyncNow,
         onClickSyncExh = onClickSyncExh,
         isSyncEnabled = isSyncEnabled,
@@ -81,6 +91,8 @@ private fun LibraryRegularToolbar(
     onClickGlobalUpdate: () -> Unit,
     onClickOpenRandomManga: () -> Unit,
     // SY -->
+    onClickSuwayomiSync: () -> Unit,
+    isSuwayomiSyncing: Boolean,
     onClickSyncNow: () -> Unit,
     onClickSyncExh: (() -> Unit)?,
     isSyncEnabled: Boolean,
@@ -108,6 +120,26 @@ private fun LibraryRegularToolbar(
         },
         searchQuery = searchQuery,
         onChangeSearchQuery = onSearchQueryChange,
+        // SY -->
+        leadingActions = {
+            IconButton(
+                onClick = onClickSuwayomiSync,
+                enabled = !isSuwayomiSyncing,
+            ) {
+                if (isSuwayomiSyncing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(
+                        imageVector = MaterialSymbols.Rounded.Sync,
+                        contentDescription = stringResource(SYMR.strings.suwayomi_sync),
+                    )
+                }
+            }
+        },
+        // SY <--
         actions = {
             val filterTint = if (hasFilters) MaterialTheme.colorScheme.active else LocalContentColor.current
             AppBarActions(

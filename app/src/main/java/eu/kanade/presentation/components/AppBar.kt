@@ -276,6 +276,10 @@ fun SearchToolbar(
     placeholderText: String? = null,
     onSearch: (String) -> Unit = {},
     onClickCloseSearch: () -> Unit = { onChangeSearchQuery(null) },
+    // SY -->
+    /** Shown before the search action while the search field is closed. */
+    leadingActions: @Composable RowScope.() -> Unit = {},
+    // SY <--
     actions: @Composable RowScope.() -> Unit = {},
     scrollBehavior: TopAppBarScrollBehavior? = null,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
@@ -358,6 +362,9 @@ fun SearchToolbar(
         },
         navigateUp = if (searchQuery == null) navigateUp else onClickCloseSearch,
         actions = {
+            if (searchQuery == null) {
+                key("leadingActions") { leadingActions() }
+            }
             key("search") {
                 val onClick = { onChangeSearchQuery("") }
 

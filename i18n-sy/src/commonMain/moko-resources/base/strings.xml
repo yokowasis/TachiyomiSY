@@ -205,6 +205,10 @@
     <!-- Sync settings -->
     <string name="sync_error">Syncing library failed</string>
     <string name="sync_complete">Syncing library complete</string>
+    <string name="suwayomi_sync">Sync with Suwayomi</string>
+    <string name="suwayomi_sync_complete">Suwayomi sync complete: %1$d added, %2$d read changes</string>
+    <string name="suwayomi_sync_failed">Suwayomi sync failed</string>
+    <string name="suwayomi_sync_not_configured">Suwayomi server is not configured</string>
     <string name="sync_in_progress">Sync is already in progress</string>
     <string name="pref_sync_host">Host</string>
     <string name="pref_sync_host_summ">Enter the host address for synchronizing your library</string>

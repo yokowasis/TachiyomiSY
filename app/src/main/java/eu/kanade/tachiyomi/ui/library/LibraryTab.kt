@@ -8,8 +8,10 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -87,6 +89,7 @@ fun LibraryTab() {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var isSuwayomiSyncing by remember { mutableStateOf(false) }
 
     val onClickRefresh: suspend (Category?) -> Boolean = { category ->
         // SY -->
@@ -146,6 +149,33 @@ fun LibraryTab() {
                     }
                 },
                 // SY -->
+                onClickSuwayomiSync = {
+                    val sync = context.appGraph.suwayomiLibrarySync
+                    if (!isSuwayomiSyncing) {
+                        if (!sync.isConfigured) {
+                            context.toast(SYMR.strings.suwayomi_sync_not_configured)
+                        } else {
+                            isSuwayomiSyncing = true
+                            scope.launch {
+                                val result = runCatching { sync.sync() }
+                                isSuwayomiSyncing = false
+                                context.toast(
+                                    result.fold(
+                                        onSuccess = { r ->
+                                            context.stringResource(
+                                                SYMR.strings.suwayomi_sync_complete,
+                                                r.added,
+                                                r.readStateChanges,
+                                            )
+                                        },
+                                        onFailure = { context.stringResource(SYMR.strings.suwayomi_sync_failed) },
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                },
+                isSuwayomiSyncing = isSuwayomiSyncing,
                 onClickSyncNow = {
                     scope.launch {
                         if (!SyncDataJob.isRunning(context)) {

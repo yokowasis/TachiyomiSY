@@ -44,6 +44,7 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.source.online.MetadataSource
 import eu.kanade.tachiyomi.source.online.all.MergedSource
+import eu.kanade.tachiyomi.source.suwayomi.SuwayomiLibrarySync
 import eu.kanade.tachiyomi.ui.reader.chapter.ReaderChapterItem
 import eu.kanade.tachiyomi.ui.reader.loader.ChapterLoader
 import eu.kanade.tachiyomi.ui.reader.loader.DownloadPageLoader
@@ -164,6 +165,7 @@ class ReaderViewModel(
     private val setReadStatus: SetReadStatus,
     private val sourcePreferences: SourcePreferences,
     private val cbzCrypto: CbzCrypto,
+    private val suwayomiLibrarySync: SuwayomiLibrarySync,
     // SY <--
 ) : ViewModel() {
 
@@ -876,7 +878,20 @@ class ReaderViewModel(
                         lastPageRead = chapter.lastPageRead
                     },
                 )
+                // SY -->
+                if (onComplete) {
+                    scheduleSuwayomiSyncIfNeeded(chapter)
+                }
+                // SY <--
             }
+        }
+    }
+
+    /** Schedules a Suwayomi server sync if [chapter] belongs to a Suwayomi entry. */
+    private fun scheduleSuwayomiSyncIfNeeded(chapter: Chapter) {
+        val chapterManga = state.value.mergedManga?.get(chapter.mangaId) ?: manga ?: return
+        if (suwayomiLibrarySync.isSuwayomiSource(chapterManga.source)) {
+            suwayomiLibrarySync.scheduleSync()
         }
     }
 
@@ -948,6 +963,10 @@ class ReaderViewModel(
             chapterReadStartTime = null
 
             upsertHistory.await(HistoryUpdate(chapterId, endTime, sessionReadDuration))
+            // SY -->
+            // Reader paused/closed: push the saved page progress to Suwayomi.
+            scheduleSuwayomiSyncIfNeeded(readerChapter.chapter)
+            // SY <--
         }
     }
 
@@ -972,6 +991,9 @@ class ReaderViewModel(
         // overwrite the read flag with the old value.
         readerChapter.update { it.copy(read = true) }
         updateChapter.await(ChapterUpdate(readerChapter.chapter.id) { read = true })
+        // SY -->
+        scheduleSuwayomiSyncIfNeeded(readerChapter.chapter)
+        // SY <--
     }
 
     /**

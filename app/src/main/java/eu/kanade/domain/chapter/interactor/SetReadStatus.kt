@@ -2,6 +2,7 @@ package eu.kanade.domain.chapter.interactor
 
 import dev.zacsweers.metro.Inject
 import eu.kanade.domain.download.interactor.DeleteDownload
+import eu.kanade.tachiyomi.source.suwayomi.SuwayomiLibrarySync
 import exh.source.MERGED_SOURCE_ID
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
@@ -21,6 +22,7 @@ class SetReadStatus(
     private val chapterRepository: ChapterRepository,
     // SY -->
     private val getMergedChaptersByMangaId: GetMergedChaptersByMangaId,
+    private val suwayomiLibrarySync: SuwayomiLibrarySync,
     // SY <--
 ) {
 
@@ -49,6 +51,11 @@ class SetReadStatus(
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e)
             return Result.InternalError(e)
+        }
+
+        // Read marks on Suwayomi entries are pushed to the server shortly after.
+        if (read) {
+            suwayomiLibrarySync.notifyReadStateChanged(chaptersToUpdate.map { it.mangaId })
         }
 
         if (read && downloadPreferences.removeAfterMarkedAsRead.get()) {

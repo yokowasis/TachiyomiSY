@@ -4,7 +4,14 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
+import mihon.core.metro.AppCoroutineScope
 import tachiyomi.domain.chapter.model.ChapterUpdate
 import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.manga.model.Manga
@@ -26,6 +33,7 @@ class SuwayomiLibrarySync(
     private val mangaRepository: MangaRepository,
     private val chapterRepository: ChapterRepository,
     private val tombstones: SuwayomiTombstones,
+    @AppCoroutineScope private val appScope: CoroutineScope,
 ) {
     data class Result(
         var added: Int = 0,
@@ -42,15 +50,70 @@ class SuwayomiLibrarySync(
     private val preferences
         get() = source.sourcePreferences()
 
+    private val syncMutex = Mutex()
+    private var scheduledSyncJob: Job? = null
+    private var resyncRequested = false
+
+    val isConfigured: Boolean
+        get() = source.api.isConfigured
+
+    /** Whether [sourceId] is the built-in Suwayomi source. */
+    fun isSuwayomiSource(sourceId: Long): Boolean = sourceId == source.id
+
     /** Syncs at most once per [throttleMillis], for app start/resume. */
-    suspend fun autoSyncIfNeeded(throttleMillis: Long = 5 * 60_000L): Result? {
+    suspend fun autoSyncIfNeeded(throttleMillis: Long = 5 * 60_000L): Result? = syncIfStale(throttleMillis)
+
+    /** Syncs at most once per [throttleMillis] when the app returns to the foreground. */
+    suspend fun syncOnForeground(throttleMillis: Long = 30_000L): Result? = syncIfStale(throttleMillis)
+
+    private suspend fun syncIfStale(throttleMillis: Long): Result? {
         if (!source.api.isConfigured) return null
         val last = preferences.getLong(KEY_LAST_SYNC, 0L)
         if (System.currentTimeMillis() - last < throttleMillis) return null
         return runCatching { sync() }.getOrNull()
     }
 
-    suspend fun sync(): Result {
+    /**
+     * Schedules a debounced sync after local read state changed, so the server
+     * (and other devices) receive it without waiting for an app restart.
+     */
+    @Synchronized
+    fun scheduleSync(delayMillis: Long = 3_000L) {
+        if (!source.api.isConfigured) return
+        resyncRequested = true
+        if (scheduledSyncJob?.isActive == true) return
+        scheduledSyncJob = appScope.launch {
+            while (true) {
+                delay(delayMillis)
+                val shouldSync = synchronized(this@SuwayomiLibrarySync) {
+                    if (!resyncRequested) {
+                        scheduledSyncJob = null
+                        false
+                    } else {
+                        resyncRequested = false
+                        true
+                    }
+                }
+                if (!shouldSync) break
+                runCatching { sync() }
+            }
+        }
+    }
+
+    /** Schedules a sync when one of [mangaIds] belongs to the Suwayomi source. */
+    fun notifyReadStateChanged(mangaIds: Collection<Long>) {
+        if (mangaIds.isEmpty() || !source.api.isConfigured) return
+        appScope.launch {
+            val relevant = mangaIds.any { id ->
+                runCatching { mangaRepository.getMangaById(id).source == source.id }.getOrDefault(false)
+            }
+            if (relevant) scheduleSync()
+        }
+    }
+
+    suspend fun sync(): Result = syncMutex.withLock { syncLocked() }
+
+    private suspend fun syncLocked(): Result {
         val api = source.api
         if (!api.isConfigured) return Result()
 
