@@ -58,6 +58,10 @@ struct ReaderView: View {
     @State private var showUI = true
     @State private var scrollTarget: Int?
     @State private var restoringScroll = false
+    /// Scroll target that the scroll view is currently animating/restoring towards.
+    /// Visible-page updates are ignored until the target reaches the viewport edge.
+    @State private var pendingScrollTarget: Int?
+    @State private var pendingScrollReset: Task<Void, Never>?
     @State private var saveTask: Task<Void, Never>?
     @State private var nextChapterPreload: Task<Void, Never>?
     @State private var chapterLoadTask: Task<Void, Never>?
@@ -84,7 +88,28 @@ struct ReaderView: View {
         _navigationChapters = State(initialValue: chapters ?? manga.sortedChapters)
     }
 
+    private static let scrollSpace = "readerScroll"
+
     private var mode: ReaderMode { ReaderMode(rawValue: modeRaw) ?? .pagedLTR }
+
+    /// Page index inside the chapter currently being read. In continuous modes `currentPage`
+    /// is an index into the combined page list, while the slider/progress indicator should be
+    /// scoped to the visible chapter so it never crosses into an appended chapter.
+    private var currentChapterPageIndex: Int {
+        guard mode.isContinuous, let span = span(for: currentPage) else { return currentPage }
+        return max(0, min(currentPage - span.start, max(0, span.count - 1)))
+    }
+
+    /// Number of pages in the visible chapter (continuous) or in the loaded chapter (paged).
+    private var currentChapterPageCount: Int {
+        guard mode.isContinuous, let span = span(for: currentPage) else { return pages.count }
+        return span.count
+    }
+
+    private var pageIndicatorText: String {
+        guard !pages.isEmpty else { return " " }
+        return "\(currentChapterPageIndex + 1) / \(currentChapterPageCount)"
+    }
 
     private var orderedChapters: [ChapterRecord] { navigationChapters }
 
@@ -222,33 +247,52 @@ struct ReaderView: View {
     }
 
     private var continuousReader: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: mode == .webtoon ? 0 : 8) {
-                    ForEach(pages) { page in
-                        pageView(page, fitWidth: mode == .webtoon)
-                            .id(page.index)
-                            .onAppear { pageAppeared(page) }
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: mode == .webtoon ? 0 : 8) {
+                        ForEach(pages) { page in
+                            pageView(page, fitWidth: mode == .webtoon)
+                                .id(page.index)
+                                .background(
+                                    GeometryReader { pageGeometry in
+                                        Color.clear.preference(
+                                            key: VisiblePageFramesKey.self,
+                                            value: [page.index: pageGeometry.frame(in: .named(Self.scrollSpace))]
+                                        )
+                                    }
+                                )
+                        }
+                        continuousFooter
                     }
-                    continuousFooter
                 }
-            }
-            .onAppear {
-                if currentPage > 0 {
-                    DispatchQueue.main.async { proxy.scrollTo(currentPage, anchor: .top) }
+                .coordinateSpace(name: Self.scrollSpace)
+                .onPreferenceChange(VisiblePageFramesKey.self) { frames in
+                    updateVisiblePage(from: frames, viewportHeight: viewport.size.height)
                 }
-                sliderValue = Double(currentPage)
-            }
-            .onChange(of: scrollTarget) { _, target in
-                guard let target else { return }
-                if restoringScroll {
-                    // Content above was dropped; put the page back without animating.
-                    proxy.scrollTo(target, anchor: .bottom)
-                    restoringScroll = false
-                } else {
-                    withAnimation { proxy.scrollTo(target, anchor: .top) }
+                .onAppear {
+                    syncSliderToCurrentPage()
+                    if currentPage > 0 {
+                        let target = currentPage
+                        if pendingScrollTarget == nil {
+                            markPendingScroll(target)
+                        }
+                        DispatchQueue.main.async { proxy.scrollTo(target, anchor: .top) }
+                    }
                 }
-                scrollTarget = nil
+                .onChange(of: scrollTarget) { _, target in
+                    guard let target else { return }
+                    markPendingScroll(target)
+                    if restoringScroll {
+                        // Content above was dropped; keep the visible page at the top
+                        // without animating.
+                        proxy.scrollTo(target, anchor: .top)
+                        restoringScroll = false
+                    } else {
+                        withAnimation { proxy.scrollTo(target, anchor: .top) }
+                    }
+                    scrollTarget = nil
+                }
             }
         }
     }
@@ -359,15 +403,10 @@ struct ReaderView: View {
                 .disabled(!canGoPreviousChapter)
                 Slider(
                     value: $sliderValue,
-                    in: 0 ... Double(max(1, pages.count - 1)),
+                    in: 0 ... Double(max(1, currentChapterPageCount - 1)),
                     step: 1,
                     onEditingChanged: { editing in
-                        if !editing {
-                            let target = Int(sliderValue)
-                            currentPage = target
-                            if mode.isContinuous { scrollTarget = target }
-                            scheduleSave()
-                        }
+                        if !editing { commitSliderSeek() }
                     }
                 )
                 .tint(.white)
@@ -379,14 +418,16 @@ struct ReaderView: View {
                 }
                 .disabled(!canGoNextChapter)
             }
-            Text(pages.isEmpty ? " " : "\(currentPage + 1) / \(pages.count)")
+            Text(pageIndicatorText)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.white.opacity(0.8))
+                .accessibilityIdentifier("readerPageIndicator")
         }
         .padding(.horizontal)
         .padding(.bottom, 6)
-        .onChange(of: currentPage) { _, value in
-            sliderValue = Double(value)
+        .onAppear { syncSliderToCurrentPage() }
+        .onChange(of: currentPage) { _, _ in
+            syncSliderToCurrentPage()
         }
     }
 
@@ -533,6 +574,9 @@ struct ReaderView: View {
         appendTask = nil
         nextChapterPreload?.cancel()
         nextChapterPreload = nil
+        pendingScrollReset?.cancel()
+        pendingScrollReset = nil
+        pendingScrollTarget = nil
         for task in prefetchTasks.values { task.cancel() }
         prefetchTasks.removeAll()
         loadingMore = false
@@ -556,7 +600,7 @@ struct ReaderView: View {
         loading = true
         currentPage = 0
         sliderValue = 0
-        Task { await loadInitialPages() }
+        Task { await loadInitialPages(resumeProgress: false) }
     }
 
     private func icon(for mode: ReaderMode) -> String {
@@ -567,12 +611,77 @@ struct ReaderView: View {
         }
     }
 
+    private func syncSliderToCurrentPage() {
+        sliderValue = Double(currentChapterPageIndex)
+    }
+
+    private func commitSliderSeek() {
+        guard !pages.isEmpty else { return }
+        let requested = max(0, Int(sliderValue.rounded()))
+        if mode.isContinuous {
+            let span = span(for: currentPage)
+            let start = span?.start ?? 0
+            let count = span?.count ?? pages.count
+            let local = min(requested, max(0, count - 1))
+            let target = min(max(0, start + local), pages.count - 1)
+            currentPage = target
+            sliderValue = Double(target - start)
+            scrollTarget = target
+        } else {
+            let target = min(requested, max(0, pages.count - 1))
+            currentPage = target
+            sliderValue = Double(target)
+        }
+        scheduleSave()
+    }
+
     // MARK: - Continuous loading
 
-    private func pageAppeared(_ page: SourcePage) {
-        if page.index > currentPage {
-            currentPage = page.index
+    private func markPendingScroll(_ target: Int) {
+        pendingScrollTarget = target
+        pendingScrollReset?.cancel()
+        pendingScrollReset = Task {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard !Task.isCancelled else { return }
+            if pendingScrollTarget == target {
+                pendingScrollTarget = nil
+            }
+        }
+    }
+
+    /// Tracks the top-most page actually visible in the scroll viewport. The old
+    /// `onAppear` tracking jumped to the highest page LazyVStack happened to realize
+    /// (so the first page could show "5"), and never moved backwards when scrolling up.
+    private func updateVisiblePage(from frames: [Int: CGRect], viewportHeight: CGFloat) {
+        guard mode.isContinuous, !pages.isEmpty, viewportHeight > 0 else { return }
+        if let pending = pendingScrollTarget {
+            guard let frame = frames[pending],
+                  abs(frame.minY) <= 4 || abs(frame.maxY - viewportHeight) <= 4
+            else { return }
+            pendingScrollTarget = nil
+            pendingScrollReset?.cancel()
+            pendingScrollReset = nil
+            if pending != currentPage {
+                currentPage = pending
+            }
             updateVisibleChapter()
+            syncSliderToCurrentPage()
+            prefetch(after: currentPage)
+            if currentPage >= pages.count - 5 {
+                appendNextChapterIfNeeded()
+            }
+            return
+        }
+        let tolerance: CGFloat = 1
+        let visible = frames.filter { index, frame in
+            index >= 0 && index < pages.count
+                && frame.maxY > tolerance && frame.minY < viewportHeight - tolerance
+        }
+        guard let topIndex = visible.keys.min() else { return }
+        if topIndex != currentPage {
+            currentPage = topIndex
+            updateVisibleChapter()
+            syncSliderToCurrentPage()
             scheduleSave()
         }
         prefetch(after: currentPage)
@@ -683,14 +792,15 @@ struct ReaderView: View {
         pages = pages.enumerated().map { SourcePage(index: $0.offset, image: $0.element.image) }
         spans = spans.map { ChapterSpan(chapter: $0.chapter, start: $0.start - removedCount, count: $0.count) }
         currentPage = max(0, currentPage - removedCount)
-        sliderValue = Double(currentPage)
+        syncSliderToCurrentPage()
         restoringScroll = true
+        markPendingScroll(currentPage)
         scrollTarget = currentPage
     }
 
     // MARK: - Data
 
-    private func loadInitialPages() async {
+    private func loadInitialPages(resumeProgress: Bool = true) async {
         loadGeneration += 1
         let generation = loadGeneration
         loading = true
@@ -700,8 +810,12 @@ struct ReaderView: View {
             guard generation == loadGeneration, !Task.isCancelled else { return }
             pages = loaded
             spans = [ChapterSpan(chapter: chapter, start: 0, count: loaded.count)]
-            currentPage = min(max(0, chapter.lastPageRead), max(0, loaded.count - 1))
-            sliderValue = Double(currentPage)
+            let savedPage = resumeProgress ? chapter.lastPageRead : 0
+            currentPage = min(max(0, savedPage), max(0, loaded.count - 1))
+            syncSliderToCurrentPage()
+            if mode.isContinuous, currentPage > 0 {
+                markPendingScroll(currentPage)
+            }
             preloadNeighbours()
             preloadNextChapterIfNeeded()
         } catch {
@@ -751,5 +865,14 @@ struct ReaderView: View {
             in: context
         )
         try? context.save()
+    }
+}
+
+/// Page frames in the continuous reader's scroll coordinate space, keyed by page index.
+private struct VisiblePageFramesKey: PreferenceKey {
+    static var defaultValue: [Int: CGRect] = [:]
+
+    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
     }
 }

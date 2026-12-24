@@ -74,6 +74,48 @@ final class TachiyomiSYUITests: XCTestCase {
         XCTAssertTrue(historyEntry.waitForExistence(timeout: 5))
     }
 
+    func testContinuousReaderStartsAtPageOne() {
+        app.terminate()
+        app.launchArguments = ["-uitest-reset", "-disabledSourceIds", "", "-readerMode", "vertical"]
+        app.launch()
+
+        let browseSources = app.buttons["Browse sources"].firstMatch
+        XCTAssertTrue(browseSources.waitForExistence(timeout: 10))
+        browseSources.tap()
+
+        let localSource = app.descendants(matching: .any)["source.0"].firstMatch
+        XCTAssertTrue(localSource.waitForExistence(timeout: 5))
+        localSource.tap()
+
+        let sample = app.descendants(matching: .any)["browseManga.Sample Manga"].firstMatch
+        XCTAssertTrue(sample.waitForExistence(timeout: 5))
+        sample.tap()
+
+        let addToLibrary = app.buttons["Add to library"].firstMatch
+        XCTAssertTrue(addToLibrary.waitForExistence(timeout: 10))
+        addToLibrary.tap()
+
+        let startReading = app.buttons["Start reading"].firstMatch
+        XCTAssertTrue(startReading.waitForExistence(timeout: 10))
+        let enabled = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: startReading)
+        wait(for: [enabled], timeout: 10)
+        startReading.tap()
+
+        let indicator = app.staticTexts["readerPageIndicator"].firstMatch
+        XCTAssertTrue(indicator.waitForExistence(timeout: 15))
+        sleep(1)
+        XCTAssertEqual(indicator.label, "1 / 6")
+
+        let slider = app.sliders.firstMatch
+        XCTAssertTrue(slider.waitForExistence(timeout: 5))
+        slider.adjust(toNormalizedSliderPosition: 0.2)
+        sleep(1)
+        XCTAssertEqual(indicator.label, "2 / 6")
+        slider.adjust(toNormalizedSliderPosition: 0.0)
+        sleep(1)
+        XCTAssertEqual(indicator.label, "1 / 6")
+    }
+
     func testMangaKOnlineSource() {
         exerciseOnlineSource(sourceId: "5020395055978987501", screenshotPrefix: "10-mangak")
     }
