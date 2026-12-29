@@ -133,7 +133,11 @@ struct SettingsView: View {
 struct DownloadsView: View {
     @Query private var mangas: [MangaRecord]
     @State private var downloads: [DownloadStore.DownloadedChapter] = []
+    @State private var summary = DownloadStore.DownloadSummary()
+    @State private var readPaths: [URL] = []
+    @State private var isScanning = true
     @State private var pendingAction: PendingAction?
+    @State private var scanTask: Task<Void, Never>?
 
     private var queue: DownloadQueue { .shared }
 
@@ -161,10 +165,6 @@ struct DownloadsView: View {
         }
     }
 
-    private var summary: DownloadStore.DownloadSummary {
-        DownloadStore.summary(for: mangas, downloads: downloads)
-    }
-
     var body: some View {
         List {
             if queue.isRunning || queue.active != nil || !queue.pending.isEmpty {
@@ -187,16 +187,33 @@ struct DownloadsView: View {
             }
 
             Section("Summary") {
-                LabeledContent("Downloaded chapters", value: "\(summary.totalCount)")
-                LabeledContent("Storage used", value: formatBytes(summary.totalBytes))
-                LabeledContent(
-                    "Read",
-                    value: "\(summary.readCount) · \(formatBytes(summary.readBytes))"
-                )
-                LabeledContent(
-                    "Unread",
-                    value: "\(summary.unreadCount) · \(formatBytes(summary.unreadBytes))"
-                )
+                if isScanning && summary.totalCount == 0 {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Scanning downloads…")
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    LabeledContent("Downloaded chapters", value: "\(summary.totalCount)")
+                    LabeledContent("Storage used", value: formatBytes(summary.totalBytes))
+                    LabeledContent(
+                        "Read",
+                        value: "\(summary.readCount) · \(formatBytes(summary.readBytes))"
+                    )
+                    LabeledContent(
+                        "Unread",
+                        value: "\(summary.unreadCount) · \(formatBytes(summary.unreadBytes))"
+                    )
+                    if isScanning {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Refreshing…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
 
             Section("Actions") {
@@ -205,14 +222,14 @@ struct DownloadsView: View {
                 } label: {
                     Label("Delete read downloads", systemImage: "trash")
                 }
-                .disabled(summary.readCount == 0)
+                .disabled(isScanning || summary.readCount == 0)
 
                 Button(role: .destructive) {
                     pendingAction = .deleteAll
                 } label: {
                     Label("Delete all downloads", systemImage: "trash.fill")
                 }
-                .disabled(summary.totalCount == 0)
+                .disabled(isScanning || summary.totalCount == 0)
 
                 Button(role: .destructive) {
                     pendingAction = .cancelAll
@@ -224,8 +241,14 @@ struct DownloadsView: View {
         }
         .navigationTitle("Downloads")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear(perform: reload)
+        .task {
+            reload()
+        }
+        .onDisappear {
+            scanTask?.cancel()
+        }
         .onChange(of: queue.completedCount) { _, _ in reload() }
+        .onChange(of: mangas.count) { _, _ in reload() }
         .alert(
             pendingAction?.title ?? "",
             isPresented: Binding(
@@ -257,23 +280,42 @@ struct DownloadsView: View {
     private func perform(_ action: PendingAction) {
         switch action {
         case .deleteRead:
-            let paths = DownloadStore.readDownloadPaths(for: mangas, downloads: downloads)
-            for path in paths {
-                try? FileManager.default.removeItem(at: path)
-            }
-            reload()
+            removeDownloads(readPaths)
         case .deleteAll:
-            for item in downloads {
-                try? FileManager.default.removeItem(at: item.path)
-            }
-            reload()
+            removeDownloads(downloads.map(\.path))
         case .cancelAll:
             queue.cancelAll()
         }
     }
 
+    private func removeDownloads(_ paths: [URL]) {
+        guard !paths.isEmpty else { return }
+        scanTask?.cancel()
+        isScanning = true
+        Task {
+            await Task.detached(priority: .userInitiated) {
+                for path in paths {
+                    try? FileManager.default.removeItem(at: path)
+                }
+            }.value
+            reload()
+        }
+    }
+
     private func reload() {
-        downloads = DownloadStore.allDownloads()
+        scanTask?.cancel()
+        isScanning = true
+        let states = DownloadStore.chapterStates(for: mangas)
+        scanTask = Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                DownloadStore.scan(states: states)
+            }.value
+            guard !Task.isCancelled else { return }
+            downloads = result.downloads
+            summary = result.summary
+            readPaths = result.readPaths
+            isScanning = false
+        }
     }
 
     private func formatBytes(_ bytes: Int64) -> String {

@@ -143,9 +143,13 @@ enum DownloadStore {
         try? FileManager.default.removeItem(at: directory(for: manga, chapter: chapter))
     }
 
-    typealias DownloadedChapter = (name: String, path: URL, size: Int64)
+    struct DownloadedChapter: Equatable, Sendable {
+        let name: String
+        let path: URL
+        let size: Int64
+    }
 
-    struct DownloadSummary: Equatable {
+    struct DownloadSummary: Equatable, Sendable {
         var totalCount = 0
         var totalBytes: Int64 = 0
         var readCount = 0
@@ -154,28 +158,22 @@ enum DownloadStore {
         var unreadBytes: Int64 { totalBytes - readBytes }
     }
 
-    /// Canonical lookup key for a download folder. `contentsOfDirectory` can
-    /// return paths with symlinks resolved (`/private/var/...`) while URLs
-    /// built from the Documents directory keep `/var/...`; normalize both.
-    static func canonicalPath(_ url: URL) -> String {
-        let fileManager = FileManager.default
-        var existing = url.standardizedFileURL
-        var missing: [String] = []
-        while !fileManager.fileExists(atPath: existing.path) {
-            let parent = existing.deletingLastPathComponent()
-            if parent.path == existing.path { break }
-            missing.append(existing.lastPathComponent)
-            existing = parent
-        }
-        let resolved = existing.resolvingSymlinksInPath()
-        return missing.reversed()
-            .reduce(resolved) { $0.appendingPathComponent($1) }
-            .standardizedFileURL.path
+    /// Sendable snapshot of the chapter read state used by background scans.
+    struct DownloadChapterState: Sendable {
+        let mangaTitle: String
+        let chapterName: String
+        let read: Bool
+    }
+
+    struct DownloadScanResult: Sendable {
+        let downloads: [DownloadedChapter]
+        let summary: DownloadSummary
+        let readPaths: [URL]
     }
 
     /// Downloaded chapter folders with their sizes.
     static func allDownloads() -> [DownloadedChapter] {
-        var results: [(String, URL, Int64)] = []
+        var results: [DownloadedChapter] = []
         let mangaDirs = (try? FileManager.default.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil)) ?? []
         for mangaDir in mangaDirs where !mangaDir.lastPathComponent.hasPrefix(".") {
             let chapterDirs = (try? FileManager.default.contentsOfDirectory(at: mangaDir, includingPropertiesForKeys: nil)) ?? []
@@ -185,35 +183,73 @@ enum DownloadStore {
                 let size = files.reduce(Int64(0)) { total, file in
                     total + Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
                 }
-                results.append(("\(mangaDir.lastPathComponent) / \(chapterDir.lastPathComponent)", chapterDir, size))
+                results.append(
+                    DownloadedChapter(
+                        name: "\(mangaDir.lastPathComponent) / \(chapterDir.lastPathComponent)",
+                        path: chapterDir,
+                        size: size
+                    )
+                )
             }
         }
-        return results
-            .map { (name: $0.0, path: $0.1, size: $0.2) }
-            .sorted { $0.name < $1.name }
+        return results.sorted { $0.name < $1.name }
     }
 
-    private static func chaptersByDownloadPath(for mangas: [MangaRecord]) -> [String: ChapterRecord] {
-        var result: [String: ChapterRecord] = [:]
+    static func chapterStates(for mangas: [MangaRecord]) -> [DownloadChapterState] {
+        var states: [DownloadChapterState] = []
         for manga in mangas {
+            let title = manga.title
             for chapter in manga.chapters {
-                let path = directory(for: manga, chapter: chapter)
-                result[canonicalPath(path)] = chapter
+                states.append(
+                    DownloadChapterState(
+                        mangaTitle: title,
+                        chapterName: chapter.name,
+                        read: chapter.read
+                    )
+                )
+            }
+        }
+        return states
+    }
+
+    private static func downloadKey(mangaDir: String, chapterDir: String) -> String {
+        "\(mangaDir)/\(chapterDir)"
+    }
+
+    private static func downloadKey(for url: URL) -> String {
+        downloadKey(
+            mangaDir: url.deletingLastPathComponent().lastPathComponent,
+            chapterDir: url.lastPathComponent
+        )
+    }
+
+    private static func readByDownloadKey(for states: [DownloadChapterState]) -> [String: Bool] {
+        var result: [String: Bool] = [:]
+        result.reserveCapacity(states.count)
+        for state in states {
+            let key = downloadKey(
+                mangaDir: safeName(state.mangaTitle),
+                chapterDir: safeName(state.chapterName)
+            )
+            if state.read {
+                result[key] = true
+            } else if result[key] == nil {
+                result[key] = false
             }
         }
         return result
     }
 
     static func summary(
-        for mangas: [MangaRecord],
+        for states: [DownloadChapterState],
         downloads: [DownloadedChapter]
     ) -> DownloadSummary {
-        let chapters = chaptersByDownloadPath(for: mangas)
+        let readByKey = readByDownloadKey(for: states)
         var summary = DownloadSummary()
         for item in downloads {
             summary.totalCount += 1
             summary.totalBytes += item.size
-            if chapters[canonicalPath(item.path)]?.read == true {
+            if readByKey[downloadKey(for: item.path)] == true {
                 summary.readCount += 1
                 summary.readBytes += item.size
             }
@@ -222,13 +258,32 @@ enum DownloadStore {
     }
 
     static func readDownloadPaths(
-        for mangas: [MangaRecord],
+        for states: [DownloadChapterState],
         downloads: [DownloadedChapter]
     ) -> [URL] {
-        let chapters = chaptersByDownloadPath(for: mangas)
+        let readByKey = readByDownloadKey(for: states)
         return downloads.compactMap { item in
-            chapters[canonicalPath(item.path)]?.read == true ? item.path : nil
+            readByKey[downloadKey(for: item.path)] == true ? item.path : nil
         }
+    }
+
+    /// Scans the downloads directory and matches it against the chapter state.
+    /// Runs off the main thread because it touches every downloaded page file.
+    static func scan(states: [DownloadChapterState]) -> DownloadScanResult {
+        let downloads = allDownloads()
+        let readByKey = readByDownloadKey(for: states)
+        var summary = DownloadSummary()
+        var readPaths: [URL] = []
+        for item in downloads {
+            summary.totalCount += 1
+            summary.totalBytes += item.size
+            if readByKey[downloadKey(for: item.path)] == true {
+                summary.readCount += 1
+                summary.readBytes += item.size
+                readPaths.append(item.path)
+            }
+        }
+        return DownloadScanResult(downloads: downloads, summary: summary, readPaths: readPaths)
     }
 
     private static func safeName(_ name: String) -> String {

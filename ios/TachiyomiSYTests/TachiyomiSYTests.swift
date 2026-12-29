@@ -228,24 +228,6 @@ final class TachiyomiSYTests: XCTestCase {
         XCTAssertEqual(LibraryStore.filteredChapters(for: manga, filter: .all, scanlator: nil).count, 3)
     }
 
-    func testDownloadLookupResolvesSymlinkedPaths() throws {
-        let fileManager = FileManager.default
-        let base = fileManager.temporaryDirectory
-            .appendingPathComponent("DownloadPathTests-\(UUID().uuidString)", isDirectory: true)
-        let real = base.appendingPathComponent("real", isDirectory: true)
-        let link = base.appendingPathComponent("link", isDirectory: true)
-        try fileManager.createDirectory(at: real, withIntermediateDirectories: true)
-        defer { try? fileManager.removeItem(at: base) }
-        try fileManager.createSymbolicLink(at: link, withDestinationURL: real)
-
-        // Directory enumeration may resolve the symlink to "/private/var"
-        // while the Documents-based path keeps "/var". Both must match.
-        XCTAssertEqual(
-            DownloadStore.canonicalPath(link.appendingPathComponent("Chapter 1")),
-            DownloadStore.canonicalPath(real.appendingPathComponent("Chapter 1"))
-        )
-    }
-
     @MainActor
     func testDownloadSummarySplitsReadAndUnread() throws {
         let container = try makeContainer()
@@ -266,11 +248,24 @@ final class TachiyomiSYTests: XCTestCase {
         try context.save()
 
         let downloads: [DownloadStore.DownloadedChapter] = [
-            (name: "Chapter 1", path: DownloadStore.directory(for: manga, chapter: chapters[0]), size: 100),
-            (name: "Chapter 2", path: DownloadStore.directory(for: manga, chapter: chapters[1]), size: 200),
-            (name: "Chapter 3", path: DownloadStore.directory(for: manga, chapter: chapters[2]), size: 300),
+            DownloadStore.DownloadedChapter(
+                name: "Chapter 1",
+                path: DownloadStore.directory(for: manga, chapter: chapters[0]),
+                size: 100
+            ),
+            DownloadStore.DownloadedChapter(
+                name: "Chapter 2",
+                path: DownloadStore.directory(for: manga, chapter: chapters[1]),
+                size: 200
+            ),
+            DownloadStore.DownloadedChapter(
+                name: "Chapter 3",
+                path: DownloadStore.directory(for: manga, chapter: chapters[2]),
+                size: 300
+            ),
         ]
-        let summary = DownloadStore.summary(for: [manga], downloads: downloads)
+        let states = DownloadStore.chapterStates(for: [manga])
+        let summary = DownloadStore.summary(for: states, downloads: downloads)
         XCTAssertEqual(summary.totalCount, 3)
         XCTAssertEqual(summary.totalBytes, 600)
         XCTAssertEqual(summary.readCount, 1)
@@ -278,12 +273,8 @@ final class TachiyomiSYTests: XCTestCase {
         XCTAssertEqual(summary.unreadCount, 2)
         XCTAssertEqual(summary.unreadBytes, 500)
 
-        let readPaths = DownloadStore.readDownloadPaths(for: [manga], downloads: downloads)
-        XCTAssertEqual(readPaths.count, 1)
-        XCTAssertEqual(
-            readPaths.first.map(DownloadStore.canonicalPath),
-            DownloadStore.canonicalPath(downloads[0].path)
-        )
+        let readPaths = DownloadStore.readDownloadPaths(for: states, downloads: downloads)
+        XCTAssertEqual(readPaths, [downloads[0].path])
     }
 
     func testMangaFiltersPersistPerManga() throws {
