@@ -54,9 +54,15 @@ private struct MangaDetailContent: View {
     @State private var errorText: String?
     @State private var showingCategories = false
     @State private var descriptionExpanded = false
-    @State private var chapterFilter: ChapterFilter = .all
+    @State private var chapterFilter: ChapterFilter
     @State private var scanlatorFilter: String?
     @State private var downloadMessage: String?
+
+    init(manga: MangaRecord) {
+        self.manga = manga
+        _chapterFilter = State(initialValue: MangaFilterPreferences.chapterFilter(for: manga.key))
+        _scanlatorFilter = State(initialValue: MangaFilterPreferences.scanlatorFilter(for: manga.key))
+    }
 
     private var downloadQueue: DownloadQueue { .shared }
 
@@ -203,6 +209,13 @@ private struct MangaDetailContent: View {
             // Tachiyomi refreshes details/chapters on open; this also keeps
             // scanlators and synced read state current.
             await refresh()
+            validateScanlatorFilter()
+        }
+        .onChange(of: chapterFilter) { _, filter in
+            MangaFilterPreferences.setChapterFilter(filter, for: manga.key)
+        }
+        .onChange(of: scanlatorFilter) { _, scanlator in
+            MangaFilterPreferences.setScanlatorFilter(scanlator, for: manga.key)
         }
         .overlay {
             if refreshing, manga.chapters.isEmpty { ProgressView() }
@@ -481,8 +494,16 @@ private struct MangaDetailContent: View {
             LibraryStore.upsertManga(details, sourceId: manga.sourceId, in: context)
             LibraryStore.syncChapters(chapters, for: manga, in: context)
             try? context.save()
+            validateScanlatorFilter()
         } catch {
             errorText = error.localizedDescription
+        }
+    }
+
+    /// Drops a persisted scanlator filter that no longer exists in the chapter list.
+    private func validateScanlatorFilter() {
+        if let scanlatorFilter, !scanlators.contains(scanlatorFilter) {
+            self.scanlatorFilter = nil
         }
     }
 
@@ -506,6 +527,55 @@ private struct MangaDetailContent: View {
         let ordered = filteredChapters
         guard let index = ordered.firstIndex(where: { $0.key == chapter.key }) else { return [chapter] }
         return Array(ordered[index...])
+    }
+}
+
+/// Persists the chapter/scanlator filters per manga so returning to a manga
+/// keeps the list filtered as the user left it.
+enum MangaFilterPreferences {
+    private static func chapterKey(_ mangaKey: String) -> String {
+        "mangaChapterFilter.\(mangaKey)"
+    }
+
+    private static func scanlatorKey(_ mangaKey: String) -> String {
+        "mangaScanlatorFilter.\(mangaKey)"
+    }
+
+    static func chapterFilter(
+        for mangaKey: String,
+        defaults: UserDefaults = .standard
+    ) -> ChapterFilter {
+        defaults.string(forKey: chapterKey(mangaKey))
+            .flatMap(ChapterFilter.init(rawValue:)) ?? .all
+    }
+
+    static func scanlatorFilter(
+        for mangaKey: String,
+        defaults: UserDefaults = .standard
+    ) -> String? {
+        guard let value = defaults.string(forKey: scanlatorKey(mangaKey)),
+              !value.isEmpty else { return nil }
+        return value
+    }
+
+    static func setChapterFilter(
+        _ filter: ChapterFilter,
+        for mangaKey: String,
+        defaults: UserDefaults = .standard
+    ) {
+        defaults.set(filter.rawValue, forKey: chapterKey(mangaKey))
+    }
+
+    static func setScanlatorFilter(
+        _ scanlator: String?,
+        for mangaKey: String,
+        defaults: UserDefaults = .standard
+    ) {
+        guard let scanlator, !scanlator.isEmpty else {
+            defaults.removeObject(forKey: scanlatorKey(mangaKey))
+            return
+        }
+        defaults.set(scanlator, forKey: scanlatorKey(mangaKey))
     }
 }
 

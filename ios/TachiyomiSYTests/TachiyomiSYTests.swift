@@ -228,6 +228,30 @@ final class TachiyomiSYTests: XCTestCase {
         XCTAssertEqual(LibraryStore.filteredChapters(for: manga, filter: .all, scanlator: nil).count, 3)
     }
 
+    func testMangaFiltersPersistPerManga() throws {
+        let suiteName = "MangaFilterPreferencesTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(MangaFilterPreferences.chapterFilter(for: "1:m", defaults: defaults), .all)
+        XCTAssertNil(MangaFilterPreferences.scanlatorFilter(for: "1:m", defaults: defaults))
+
+        MangaFilterPreferences.setChapterFilter(.unread, for: "1:m", defaults: defaults)
+        MangaFilterPreferences.setScanlatorFilter("kayn", for: "1:m", defaults: defaults)
+
+        // Reopening the same manga restores both filters.
+        XCTAssertEqual(MangaFilterPreferences.chapterFilter(for: "1:m", defaults: defaults), .unread)
+        XCTAssertEqual(MangaFilterPreferences.scanlatorFilter(for: "1:m", defaults: defaults), "kayn")
+
+        // Another manga keeps its own defaults.
+        XCTAssertEqual(MangaFilterPreferences.chapterFilter(for: "1:other", defaults: defaults), .all)
+        XCTAssertNil(MangaFilterPreferences.scanlatorFilter(for: "1:other", defaults: defaults))
+
+        // Clearing the scanlator removes the persisted value.
+        MangaFilterPreferences.setScanlatorFilter(nil, for: "1:m", defaults: defaults)
+        XCTAssertNil(MangaFilterPreferences.scanlatorFilter(for: "1:m", defaults: defaults))
+    }
+
     func testTallWebtoonImageKeepsItsWidth() throws {
         // A tall webtoon page must not be shrunk by a largest-dimension cap:
         // width is preserved when it's below the limit.
