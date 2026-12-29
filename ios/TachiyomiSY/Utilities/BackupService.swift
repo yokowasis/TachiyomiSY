@@ -144,6 +144,25 @@ enum DownloadStore {
     }
 
     /// Downloaded chapter folders with their sizes.
+    /// Canonical lookup key for a download folder. `contentsOfDirectory` can
+    /// return paths with symlinks resolved (`/private/var/...`) while URLs
+    /// built from the Documents directory keep `/var/...`; normalize both.
+    static func canonicalPath(_ url: URL) -> String {
+        let fileManager = FileManager.default
+        var existing = url.standardizedFileURL
+        var missing: [String] = []
+        while !fileManager.fileExists(atPath: existing.path) {
+            let parent = existing.deletingLastPathComponent()
+            if parent.path == existing.path { break }
+            missing.append(existing.lastPathComponent)
+            existing = parent
+        }
+        let resolved = existing.resolvingSymlinksInPath()
+        return missing.reversed()
+            .reduce(resolved) { $0.appendingPathComponent($1) }
+            .standardizedFileURL.path
+    }
+
     static func allDownloads() -> [(name: String, path: URL, size: Int64)] {
         var results: [(String, URL, Int64)] = []
         let mangaDirs = (try? FileManager.default.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil)) ?? []

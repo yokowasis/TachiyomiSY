@@ -228,6 +228,24 @@ final class TachiyomiSYTests: XCTestCase {
         XCTAssertEqual(LibraryStore.filteredChapters(for: manga, filter: .all, scanlator: nil).count, 3)
     }
 
+    func testDownloadLookupResolvesSymlinkedPaths() throws {
+        let fileManager = FileManager.default
+        let base = fileManager.temporaryDirectory
+            .appendingPathComponent("DownloadPathTests-\(UUID().uuidString)", isDirectory: true)
+        let real = base.appendingPathComponent("real", isDirectory: true)
+        let link = base.appendingPathComponent("link", isDirectory: true)
+        try fileManager.createDirectory(at: real, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: base) }
+        try fileManager.createSymbolicLink(at: link, withDestinationURL: real)
+
+        // Directory enumeration may resolve the symlink to "/private/var"
+        // while the Documents-based path keeps "/var". Both must match.
+        XCTAssertEqual(
+            DownloadStore.canonicalPath(link.appendingPathComponent("Chapter 1")),
+            DownloadStore.canonicalPath(real.appendingPathComponent("Chapter 1"))
+        )
+    }
+
     func testMangaFiltersPersistPerManga() throws {
         let suiteName = "MangaFilterPreferencesTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

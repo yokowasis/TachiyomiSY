@@ -132,9 +132,16 @@ struct SettingsView: View {
 
 struct DownloadsView: View {
     @Query private var mangas: [MangaRecord]
-    @State private var downloads: [DownloadedRow] = []
+    @State private var files: [DownloadedFile] = []
 
     private var queue: DownloadQueue { .shared }
+
+    private struct DownloadedFile: Identifiable {
+        let name: String
+        let path: URL
+        let size: Int64
+        var id: String { path.path }
+    }
 
     private struct DownloadedRow: Identifiable {
         let name: String
@@ -142,6 +149,26 @@ struct DownloadsView: View {
         let size: Int64
         let chapter: ChapterRecord?
         var id: String { path.path }
+    }
+
+    /// Rebuilds chapter metadata on every render so read-state changes and
+    /// late-loading SwiftData queries update the row actions immediately.
+    private var downloads: [DownloadedRow] {
+        var chaptersByPath: [String: ChapterRecord] = [:]
+        for manga in mangas {
+            for chapter in manga.chapters {
+                let path = DownloadStore.directory(for: manga, chapter: chapter)
+                chaptersByPath[DownloadStore.canonicalPath(path)] = chapter
+            }
+        }
+        return files.map { file in
+            DownloadedRow(
+                name: file.name,
+                path: file.path,
+                size: file.size,
+                chapter: chaptersByPath[DownloadStore.canonicalPath(file.path)]
+            )
+        }
     }
 
     var body: some View {
@@ -184,16 +211,22 @@ struct DownloadsView: View {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.name).lineLimit(1)
-                            Text(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                Text(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))
+                                if item.chapter?.read == true {
+                                    Text("Read")
+                                        .foregroundStyle(.green)
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         }
                         Spacer()
                         if item.chapter?.read == true {
                             Button(role: .destructive) {
                                 delete(item)
                             } label: {
-                                Image(systemName: "trash")
+                                Label("Delete", systemImage: "trash")
                             }
                             .buttonStyle(.borderless)
                             .accessibilityLabel("Delete download")
@@ -228,21 +261,8 @@ struct DownloadsView: View {
     }
 
     private func reload() {
-        var chaptersByPath: [String: ChapterRecord] = [:]
-        for manga in mangas {
-            for chapter in manga.chapters {
-                let path = DownloadStore.directory(for: manga, chapter: chapter)
-                    .standardizedFileURL.path
-                chaptersByPath[path] = chapter
-            }
-        }
-        downloads = DownloadStore.allDownloads().map { item in
-            DownloadedRow(
-                name: item.name,
-                path: item.path,
-                size: item.size,
-                chapter: chaptersByPath[item.path.standardizedFileURL.path]
-            )
+        files = DownloadStore.allDownloads().map { item in
+            DownloadedFile(name: item.name, path: item.path, size: item.size)
         }
     }
 }
