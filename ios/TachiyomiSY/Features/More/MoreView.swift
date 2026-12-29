@@ -131,9 +131,18 @@ struct SettingsView: View {
 }
 
 struct DownloadsView: View {
-    @State private var downloads: [(name: String, path: URL, size: Int64)] = []
+    @Query private var mangas: [MangaRecord]
+    @State private var downloads: [DownloadedRow] = []
 
     private var queue: DownloadQueue { .shared }
+
+    private struct DownloadedRow: Identifiable {
+        let name: String
+        let path: URL
+        let size: Int64
+        let chapter: ChapterRecord?
+        var id: String { path.path }
+    }
 
     var body: some View {
         List {
@@ -171,19 +180,31 @@ struct DownloadsView: View {
                 )
                 .listRowSeparator(.hidden)
             } else {
-                ForEach(Array(downloads.enumerated()), id: \.offset) { _, item in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.name).lineLimit(1)
-                        Text(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                ForEach(downloads) { item in
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.name).lineLimit(1)
+                            Text(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if item.chapter?.read == true {
+                            Button(role: .destructive) {
+                                delete(item)
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Delete download")
+                            .accessibilityIdentifier("deleteDownload.\(item.chapter?.key ?? item.path.path)")
+                        }
                     }
                 }
                 .onDelete { indexSet in
                     for index in indexSet {
-                        try? FileManager.default.removeItem(at: downloads[index].path)
+                        delete(downloads[index])
                     }
-                    reload()
                 }
             }
         }
@@ -192,8 +213,7 @@ struct DownloadsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(role: .destructive) {
-                    for item in downloads { try? FileManager.default.removeItem(at: item.path) }
-                    reload()
+                    for item in downloads { delete(item) }
                 } label: { Image(systemName: "trash") }
                 .disabled(downloads.isEmpty)
             }
@@ -202,8 +222,28 @@ struct DownloadsView: View {
         .onChange(of: queue.completedCount) { _, _ in reload() }
     }
 
+    private func delete(_ item: DownloadedRow) {
+        try? FileManager.default.removeItem(at: item.path)
+        reload()
+    }
+
     private func reload() {
-        downloads = DownloadStore.allDownloads()
+        var chaptersByPath: [String: ChapterRecord] = [:]
+        for manga in mangas {
+            for chapter in manga.chapters {
+                let path = DownloadStore.directory(for: manga, chapter: chapter)
+                    .standardizedFileURL.path
+                chaptersByPath[path] = chapter
+            }
+        }
+        downloads = DownloadStore.allDownloads().map { item in
+            DownloadedRow(
+                name: item.name,
+                path: item.path,
+                size: item.size,
+                chapter: chaptersByPath[item.path.standardizedFileURL.path]
+            )
+        }
     }
 }
 

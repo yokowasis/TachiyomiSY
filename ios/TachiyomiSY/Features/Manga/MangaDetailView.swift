@@ -314,10 +314,10 @@ private struct MangaDetailContent: View {
                     }
                     Divider()
                     Button {
-                        downloadQueue.enqueue(manga.sortedChapters, manga: manga)
+                        downloadQueue.enqueue(filteredChapters, manga: manga)
                     } label: { Label("Download all", systemImage: "arrow.down.circle") }
                     Button {
-                        downloadQueue.enqueue(manga.sortedChapters.filter { !$0.read }, manga: manga)
+                        downloadQueue.enqueue(filteredChapters.filter { !$0.read }, manga: manga)
                     } label: { Label("Download unread", systemImage: "arrow.down.circle.dotted") }
                     Button {
                         downloadQueue.enqueue(nextChapters(10), manga: manga)
@@ -486,9 +486,11 @@ private struct MangaDetailContent: View {
         }
     }
 
-    /// Chapters from the current reading position onwards, for bulk downloads.
+    /// Chapters from the current reading position onwards within the active
+    /// chapter/scanlator filters, for bulk downloads.
     private func nextChapters(_ count: Int) -> [ChapterRecord] {
-        let ordered = manga.sortedChapters
+        let ordered = filteredChapters
+        guard !ordered.isEmpty else { return [] }
         let startIndex = LibraryStore.continueChapter(for: manga, in: context)
             .flatMap { target in ordered.firstIndex { $0.key == target.key } } ?? 0
         return Array(
@@ -498,9 +500,10 @@ private struct MangaDetailContent: View {
         )
     }
 
-    /// The chapter and every later one, in reading order, for bulk downloads.
+    /// The chapter and every later filtered chapter, in reading order, for
+    /// "Download this & after".
     private func chaptersFrom(_ chapter: ChapterRecord) -> [ChapterRecord] {
-        let ordered = manga.sortedChapters
+        let ordered = filteredChapters
         guard let index = ordered.firstIndex(where: { $0.key == chapter.key }) else { return [chapter] }
         return Array(ordered[index...])
     }
