@@ -91,6 +91,35 @@ enum LibraryStore {
         pushChapterState(chapter, isRead: read, lastPageRead: chapter.lastPageRead)
     }
 
+    /// Marks every chapter in [chapters] read and pushes the changed Suwayomi
+    /// entries to the server in one mutation.
+    static func markChaptersRead(_ chapters: [ChapterRecord]) {
+        var changedIds: [Int] = []
+        for chapter in chapters where !chapter.read {
+            chapter.read = true
+            if let id = syncChapterId(chapter) { changedIds.append(id) }
+        }
+        guard !changedIds.isEmpty else { return }
+        Task { @MainActor in
+            SuwayomiSync.chaptersChanged(chapterIds: changedIds, isRead: true)
+        }
+    }
+
+    /// Marks every chapter in [chapters] unread, resets its saved page and
+    /// pushes that state to the server in one mutation.
+    static func markChaptersUnread(_ chapters: [ChapterRecord]) {
+        var changedIds: [Int] = []
+        for chapter in chapters where chapter.read || chapter.lastPageRead != 0 {
+            chapter.read = false
+            chapter.lastPageRead = 0
+            if let id = syncChapterId(chapter) { changedIds.append(id) }
+        }
+        guard !changedIds.isEmpty else { return }
+        Task { @MainActor in
+            SuwayomiSync.chaptersChanged(chapterIds: changedIds, isRead: false, lastPageRead: 0)
+        }
+    }
+
     /// Saves reader progress and records history. Marks the chapter read when the
     /// last page has been reached.
     static func saveProgress(
@@ -134,16 +163,24 @@ enum LibraryStore {
     static func markPreviousChaptersRead(manga: MangaRecord, chapter: ChapterRecord) {
         let ordered = manga.sortedChapters
         guard let index = ordered.firstIndex(where: { $0.key == chapter.key }) else { return }
-        var changedIds: [Int] = []
-        for earlier in ordered[..<index] where !earlier.read {
-            earlier.read = true
-            if let id = syncChapterId(earlier) { changedIds.append(id) }
-        }
-        if !changedIds.isEmpty {
-            Task { @MainActor in
-                SuwayomiSync.chaptersChanged(chapterIds: changedIds, isRead: true)
-            }
-        }
+        markChaptersRead(Array(ordered[..<index]))
+    }
+
+    /// Reader Next semantics: every chapter before [chapter] is marked read.
+    static func markChaptersBeforeRead(manga: MangaRecord, chapter: ChapterRecord) {
+        let ordered = manga.sortedChapters
+        guard let index = ordered.firstIndex(where: { $0.key == chapter.key }) else { return }
+        markChaptersRead(Array(ordered[..<index]))
+    }
+
+    /// Reader Previous semantics: every chapter after [chapter] is marked
+    /// unread and has its progress reset.
+    static func markChaptersAfterUnread(manga: MangaRecord, chapter: ChapterRecord) {
+        let ordered = manga.sortedChapters
+        guard let index = ordered.firstIndex(where: { $0.key == chapter.key }),
+              index + 1 < ordered.count
+        else { return }
+        markChaptersUnread(Array(ordered[(index + 1)...]))
     }
 
     /// Chapters matching the active filters, in reading order (ascending).

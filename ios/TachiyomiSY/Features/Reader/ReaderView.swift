@@ -472,7 +472,7 @@ struct ReaderView: View {
             currentPage -= 1
             scheduleSave()
         } else if let previousChapter {
-            openChapter(previousChapter)
+            goToChapter(previousChapter, next: false)
         }
     }
 
@@ -488,7 +488,7 @@ struct ReaderView: View {
             currentPage += 1
             scheduleSave()
         } else if let nextChapter {
-            openChapter(nextChapter)
+            goToChapter(nextChapter, next: true)
         }
     }
 
@@ -506,33 +506,45 @@ struct ReaderView: View {
     }
 
     private func goToPreviousChapter() {
-        if mode.isContinuous {
-            if let previousChapter { skip(to: previousChapter) }
-            return
-        }
-        if let previousChapter { openChapter(previousChapter) }
+        guard let previousChapter else { return }
+        goToChapter(previousChapter, next: false)
     }
 
     private func goToNextChapter() {
+        guard let nextChapter else { return }
+        goToChapter(nextChapter, next: true)
+    }
+
+    private func goToChapter(_ target: ChapterRecord, next: Bool) {
         if mode.isContinuous {
-            if let nextChapter { skip(to: nextChapter) }
-            return
+            skip(to: target, next: next)
+        } else {
+            openChapter(target, next: next)
         }
-        if let nextChapter { openChapter(nextChapter) }
+    }
+
+    /// Applies the chapter read-state rules for moving to `target`:
+    /// Next marks all earlier chapters read; Previous marks all later chapters
+    /// unread and resets their saved page.
+    private func applyReadStateTransition(to target: ChapterRecord, next: Bool) {
+        if next {
+            LibraryStore.markChaptersBeforeRead(manga: manga, chapter: target)
+        } else {
+            LibraryStore.markChaptersAfterUnread(manga: manga, chapter: target)
+        }
+        try? context.save()
     }
 
     /// Replaces the reader stack with `target` in continuous modes: everything
     /// in flight is cancelled, the current pages are dropped, and the new
     /// chapter loads at the top with no scrolling. Repeated presses keep
     /// skipping because `chapter` changes synchronously.
-    private func skip(to target: ChapterRecord) {
+    private func skip(to target: ChapterRecord, next: Bool) {
         guard target.key != chapter.key else { return }
         saveTask?.cancel()
         saveTask = nil
         persistProgress()
-        // Skipping past a chapter counts as reading it.
-        LibraryStore.markRead(chapter(at: currentPage), read: true)
-        try? context.save()
+        applyReadStateTransition(to: target, next: next)
 
         cancelInFlightWork()
         loadGeneration += 1
@@ -593,17 +605,16 @@ struct ReaderView: View {
         loadingMore = false
     }
 
-    /// Switches chapters in place (paged modes). The chapter being left is marked
-    /// read, matching the Android behavior when moving to the next chapter.
-    private func openChapter(_ target: ChapterRecord) {
+    /// Switches chapters in place (paged modes), applying the same Next/Previous
+    /// read-state rules as continuous mode.
+    private func openChapter(_ target: ChapterRecord, next: Bool) {
         guard target.key != chapter.key else { return }
         saveTask?.cancel()
         nextChapterPreload?.cancel()
         nextChapterPreload = nil
         preloadedNextChapterKey = nil
         persistProgress()
-        LibraryStore.markRead(chapter, read: true)
-        try? context.save()
+        applyReadStateTransition(to: target, next: next)
 
         chapter = target
         pages = []

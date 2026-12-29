@@ -972,36 +972,84 @@ class ReaderViewModel(
 
     /**
      * Called from the activity to load and set the next chapter as active.
+     * Every chapter before the target counts as read.
      */
     suspend fun loadNextChapter() {
         val nextChapter = state.value.viewerChapters?.nextChapter ?: return
-        markCurrentChapterRead()
+        markSiblingChapters(nextChapter.chapter.id, before = true, read = true)
         loadAdjacent(nextChapter)
     }
 
     /**
-     * Marks the chapter being left as read when moving to the next one, matching
-     * the iOS reader: the next-chapter button counts as finishing the chapter.
-     */
-    private suspend fun markCurrentChapterRead() {
-        if (incognitoMode) return
-        val readerChapter = state.value.currentChapter ?: return
-        if (readerChapter.chapter.read) return
-        // Update the in-memory chapter too, so a pending progress write can't
-        // overwrite the read flag with the old value.
-        readerChapter.update { it.copy(read = true) }
-        updateChapter.await(ChapterUpdate(readerChapter.chapter.id) { read = true })
-        // SY -->
-        scheduleSuwayomiSyncIfNeeded(readerChapter.chapter)
-        // SY <--
-    }
-
-    /**
      * Called from the activity to load and set the previous chapter as active.
+     * Every chapter after the target is marked unread and its page progress reset.
      */
     suspend fun loadPreviousChapter() {
         val prevChapter = state.value.viewerChapters?.prevChapter ?: return
+        markSiblingChapters(prevChapter.chapter.id, before = false, read = false)
         loadAdjacent(prevChapter)
+    }
+
+    /**
+     * Applies the reader's direction semantics relative to [targetChapterId]:
+     * Next marks every earlier chapter read, Previous marks every later chapter
+     * unread (with progress reset). Chapters hidden by reader filters are included.
+     */
+    private suspend fun markSiblingChapters(targetChapterId: Long, before: Boolean, read: Boolean) {
+        if (incognitoMode) return
+        val manga = manga ?: return
+        val ordered = if (manga.source == MERGED_SOURCE_ID) {
+            getMergedChaptersByMangaId.await(manga.id, applyScanlatorFilter = false)
+        } else {
+            getChaptersByMangaId.await(manga.id, applyScanlatorFilter = false)
+        }.sortedWith(getChapterSort(manga, sortDescending = false))
+        val targetIndex = ordered.indexOfFirst { it.id == targetChapterId }
+        if (targetIndex == -1) return
+        val targeted = if (before) {
+            ordered.subList(0, targetIndex)
+        } else {
+            ordered.subList(targetIndex + 1, ordered.size)
+        }
+        markChaptersReadState(targeted, read)
+    }
+
+    /**
+     * Persists a read/unread change for [chapters], updates the reader's chapter
+     * list in memory and schedules Suwayomi sync for Suwayomi entries.
+     */
+    private suspend fun markChaptersReadState(chapters: List<Chapter>, read: Boolean) {
+        if (incognitoMode || chapters.isEmpty()) return
+        val chaptersById = chapters.associateBy { it.id }
+        if (::chapterList.isInitialized) {
+            chapterList.forEach { readerChapter ->
+                if (readerChapter.chapter.id in chaptersById) {
+                    // Update in memory too so a pending progress write can't overwrite this.
+                    readerChapter.update {
+                        it.copy(
+                            read = read,
+                            lastPageRead = if (read) it.lastPageRead else 0,
+                        )
+                    }
+                }
+            }
+        }
+        val changed = chapters.filter { chapter ->
+            if (read) !chapter.read else chapter.read || chapter.lastPageRead > 0
+        }
+        if (changed.isNotEmpty()) {
+            updateChapter.awaitAll(
+                changed.map { chapter ->
+                    ChapterUpdate(chapter.id) {
+                        this.read = read
+                        if (!read) lastPageRead = 0
+                    }
+                },
+            )
+            unfilteredChapterList = null
+        }
+        // SY -->
+        suwayomiLibrarySync.notifyReadStateChanged(chapters, read)
+        // SY <--
     }
 
     /**

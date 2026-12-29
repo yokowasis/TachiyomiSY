@@ -76,5 +76,38 @@ class SuwayomiReadStateMergeTest {
         assertEquals(4, merge.lastPageRead)
         assertFalse(merge.pushRead)
         assertNull(merge.pushLastPageRead)
+        assertFalse(merge.pushUnread)
+    }
+
+    @Test
+    fun `explicit local unread overrides server read state and pushes unread`() {
+        val merge = mergeReadState(
+            localRead = false,
+            localLastPageRead = 0,
+            serverRead = true,
+            serverLastPageRead = 6,
+            localUnread = true,
+        )
+        assertFalse(merge.read)
+        assertEquals(0, merge.lastPageRead)
+        assertFalse(merge.pushRead)
+        assertNull(merge.pushLastPageRead)
+        assertTrue(merge.pushUnread)
+    }
+
+    @Test
+    fun `explicit local unread already in sync does not push`() {
+        val merge = mergeReadState(
+            localRead = false,
+            localLastPageRead = 0,
+            serverRead = false,
+            serverLastPageRead = 0,
+            localUnread = true,
+        )
+        assertFalse(merge.read)
+        assertEquals(0, merge.lastPageRead)
+        assertFalse(merge.pushRead)
+        assertNull(merge.pushLastPageRead)
+        assertFalse(merge.pushUnread)
     }
 }

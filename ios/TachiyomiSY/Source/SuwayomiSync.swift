@@ -39,7 +39,18 @@ enum SuwayomiAPI {
 /// can't overwrite a newer one.
 @MainActor
 enum SuwayomiSync {
-    private static var chains: [Int: Task<Void, Never>] = [:]
+    private final class Chain {
+        var task: Task<Void, Never>?
+        var token = 0
+    }
+
+    private static var chains: [Int: Chain] = [:]
+    private static var nextToken = 0
+
+    private static func makeToken() -> Int {
+        nextToken += 1
+        return nextToken
+    }
 
     static func chapterChanged(chapterId: Int, isRead: Bool? = nil, lastPageRead: Int? = nil) {
         guard SuwayomiSettings.isConfigured else { return }
@@ -49,21 +60,51 @@ enum SuwayomiSync {
         guard !patch.isEmpty else { return }
 
         let mutation = "mutation { updateChapter(input: {id: \(chapterId), patch: {\(patch.joined(separator: ", "))}}) { chapter { id isRead lastPageRead } } }"
-        let previous = chains[chapterId]
-        chains[chapterId] = Task { @MainActor in
+        let chain = chains[chapterId] ?? Chain()
+        chains[chapterId] = chain
+        let previous = chain.task
+        let token = makeToken()
+        chain.token = token
+        let task = Task { @MainActor in
             _ = await previous?.value
             _ = try? await SuwayomiAPI.graphQL(mutation)
-            chains[chapterId] = nil
+            if chain.token == token, chains[chapterId] === chain {
+                chain.task = nil
+                chains[chapterId] = nil
+            }
         }
+        chain.task = task
     }
 
-    /// Bulk variant used when many chapters change at once (e.g. mark previous as read).
-    static func chaptersChanged(chapterIds: [Int], isRead: Bool) {
+    /// Bulk variant used when many chapters change at once (e.g. mark previous
+    /// as read, or mark later chapters unread while resetting page progress).
+    /// It waits for pending per-chapter writes and blocks later writes to the
+    /// same chapters, so progress saves can't land out of order.
+    static func chaptersChanged(chapterIds: [Int], isRead: Bool, lastPageRead: Int? = nil) {
         guard SuwayomiSettings.isConfigured, !chapterIds.isEmpty else { return }
         let ids = chapterIds.map(String.init).joined(separator: ", ")
-        let mutation = "mutation { updateChapters(input: {ids: [\(ids)], patch: {isRead: \(isRead)}}) { chapters { id isRead } } }"
-        Task { @MainActor in
+        var patch = "isRead: \(isRead)"
+        if let lastPageRead { patch += ", lastPageRead: \(lastPageRead)" }
+        let mutation = "mutation { updateChapters(input: {ids: [\(ids)], patch: {\(patch)}}) { chapters { id isRead lastPageRead } } }"
+        let previousTasks = chapterIds.compactMap { chains[$0]?.task }
+        let token = makeToken()
+        let task = Task { @MainActor in
+            for previous in previousTasks {
+                _ = await previous.value
+            }
             _ = try? await SuwayomiAPI.graphQL(mutation)
+            for id in chapterIds {
+                if let chain = chains[id], chain.token == token {
+                    chain.task = nil
+                    chains[id] = nil
+                }
+            }
+        }
+        for id in chapterIds {
+            let chain = chains[id] ?? Chain()
+            chains[id] = chain
+            chain.token = token
+            chain.task = task
         }
     }
 }

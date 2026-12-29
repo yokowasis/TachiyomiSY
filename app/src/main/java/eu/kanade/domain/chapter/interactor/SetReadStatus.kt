@@ -53,10 +53,8 @@ class SetReadStatus(
             return Result.InternalError(e)
         }
 
-        // Read marks on Suwayomi entries are pushed to the server shortly after.
-        if (read) {
-            suwayomiLibrarySync.notifyReadStateChanged(chaptersToUpdate.map { it.mangaId })
-        }
+        // Read/unread changes on Suwayomi entries are pushed to the server shortly after.
+        suwayomiLibrarySync.notifyReadStateChanged(chaptersToUpdate, read)
 
         if (read && downloadPreferences.removeAfterMarkedAsRead.get()) {
             chaptersToUpdate

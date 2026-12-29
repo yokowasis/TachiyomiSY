@@ -284,6 +284,43 @@ final class TachiyomiSYTests: XCTestCase {
         XCTAssertTrue(missing.removeFromServer.isEmpty)
     }
 
+
+    @MainActor
+    func testReaderNextAndPreviousReadStateTransitions() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let manga = LibraryStore.upsertManga(SourceManga(url: "m", title: "M"), sourceId: 1, favorite: true, in: context)
+        LibraryStore.syncChapters([
+            SourceChapter(url: "c1", name: "Chapter 1", chapterNumber: 1),
+            SourceChapter(url: "c2", name: "Chapter 2", chapterNumber: 2),
+            SourceChapter(url: "c3", name: "Chapter 3", chapterNumber: 3),
+            SourceChapter(url: "c4", name: "Chapter 4", chapterNumber: 4),
+        ], for: manga, in: context)
+        let ordered = manga.sortedChapters
+        XCTAssertEqual(ordered.map(\.url), ["c1", "c2", "c3", "c4"])
+
+        // Next to Chapter 3 marks every earlier chapter read.
+        LibraryStore.markChaptersBeforeRead(manga: manga, chapter: ordered[2])
+        XCTAssertEqual(ordered.map(\.read), [true, true, false, false])
+
+        // Prepare later progress, then Previous to Chapter 2 marks every
+        // chapter after it unread and resets saved pages, leaving Chapter 2 alone.
+        ordered[1].read = true
+        ordered[1].lastPageRead = 3
+        ordered[2].read = true
+        ordered[2].lastPageRead = 4
+        ordered[3].read = true
+        ordered[3].lastPageRead = 9
+        LibraryStore.markChaptersAfterUnread(manga: manga, chapter: ordered[1])
+        XCTAssertTrue(ordered[0].read)
+        XCTAssertTrue(ordered[1].read)
+        XCTAssertEqual(ordered[1].lastPageRead, 3)
+        XCTAssertFalse(ordered[2].read)
+        XCTAssertEqual(ordered[2].lastPageRead, 0)
+        XCTAssertFalse(ordered[3].read)
+        XCTAssertEqual(ordered[3].lastPageRead, 0)
+    }
+
     @MainActor
     private func makeContainer() throws -> ModelContainer {
         try ModelContainer(

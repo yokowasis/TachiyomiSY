@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import mihon.core.metro.AppCoroutineScope
+import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.model.ChapterUpdate
 import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.manga.model.Manga
@@ -100,15 +101,57 @@ class SuwayomiLibrarySync(
         }
     }
 
-    /** Schedules a sync when one of [mangaIds] belongs to the Suwayomi source. */
-    fun notifyReadStateChanged(mangaIds: Collection<Long>) {
-        if (mangaIds.isEmpty() || !source.api.isConfigured) return
+    /**
+     * Records explicit local read/unread changes made by the user and schedules
+     * a sync. Unread changes are remembered until the server acknowledges them,
+     * so the monotonic read merge can't pull the old read state back.
+     */
+    fun notifyReadStateChanged(chapters: Collection<Chapter>, read: Boolean) {
+        if (chapters.isEmpty() || !source.api.isConfigured) return
         appScope.launch {
-            val relevant = mangaIds.any { id ->
-                runCatching { mangaRepository.getMangaById(id).source == source.id }.getOrDefault(false)
+            val suwayomiByManga = mutableMapOf<Long, Boolean>()
+            val serverChapterIds = chapters.mapNotNull { chapter ->
+                val isSuwayomi = suwayomiByManga.getOrPut(chapter.mangaId) {
+                    runCatching {
+                        mangaRepository.getMangaById(chapter.mangaId).source == source.id
+                    }.getOrDefault(false)
+                }
+                if (!isSuwayomi) return@mapNotNull null
+                chapter.url.toIntOrNull()
             }
-            if (relevant) scheduleSync()
+            if (serverChapterIds.isEmpty()) return@launch
+            if (read) {
+                removePendingUnread(serverChapterIds)
+            } else {
+                addPendingUnread(serverChapterIds)
+            }
+            scheduleSync()
         }
+    }
+
+    @Synchronized
+    private fun pendingUnreadIds(): Set<Int> =
+        preferences.getStringSet(KEY_PENDING_UNREAD, emptySet())
+            .orEmpty()
+            .mapNotNull { it.toIntOrNull() }
+            .toSet()
+
+    @Synchronized
+    private fun addPendingUnread(chapterIds: Collection<Int>) {
+        if (chapterIds.isEmpty()) return
+        val merged = pendingUnreadIds() + chapterIds
+        preferences.edit()
+            .putStringSet(KEY_PENDING_UNREAD, merged.map { it.toString() }.toSet())
+            .apply()
+    }
+
+    @Synchronized
+    private fun removePendingUnread(chapterIds: Collection<Int>) {
+        if (chapterIds.isEmpty()) return
+        val remaining = pendingUnreadIds() - chapterIds.toSet()
+        preferences.edit()
+            .putStringSet(KEY_PENDING_UNREAD, remaining.map { it.toString() }.toSet())
+            .apply()
     }
 
     suspend fun sync(): Result = syncMutex.withLock { syncLocked() }
@@ -198,7 +241,9 @@ class SuwayomiLibrarySync(
     /**
      * Merges one manga's chapter state: server read state is pulled monotonically
      * (`read` never regresses, `lastPageRead` keeps the furthest page), and local
-     * state the server is behind on is pushed.
+     * state the server is behind on is pushed. Chapters explicitly marked unread
+     * locally are the exception: that unread state is pushed and clears the
+     * server's read flag and page progress.
      */
     private suspend fun syncReadState(serverMangaId: Int, localManga: Manga): Int {
         val serverChapters = runCatching { source.api.chapters(serverMangaId) }.getOrNull() ?: return 0
@@ -206,14 +251,23 @@ class SuwayomiLibrarySync(
         val localChapters = chapterRepository.getChapterByMangaId(localManga.id)
             .mapNotNull { chapter -> chapter.url.toIntOrNull()?.let { it to chapter } }
             .toMap()
+        val pendingUnread = pendingUnreadIds()
+        val clearedPendingUnread = mutableSetOf<Int>()
         var changes = 0
         for (serverChapter in serverChapters) {
             val local = localChapters[serverChapter.id] ?: continue
+            val pendingUnreadOverride = serverChapter.id in pendingUnread
+            // A chapter that was read again locally no longer has an unread override.
+            if (pendingUnreadOverride && local.read) {
+                clearedPendingUnread.add(serverChapter.id)
+            }
+            val forceUnread = pendingUnreadOverride && !local.read
             val merge = mergeReadState(
                 localRead = local.read,
                 localLastPageRead = local.lastPageRead,
                 serverRead = serverChapter.isRead,
                 serverLastPageRead = serverChapter.lastPageRead,
+                localUnread = forceUnread,
             )
 
             if (merge.read != local.read || merge.lastPageRead != local.lastPageRead) {
@@ -228,16 +282,36 @@ class SuwayomiLibrarySync(
                 }
             }
 
-            if (merge.pushRead || merge.pushLastPageRead != null) {
+            if (merge.pushUnread) {
                 runCatching {
                     source.api.updateChapter(
                         id = serverChapter.id,
-                        isRead = if (merge.pushRead) true else null,
-                        lastPageRead = merge.pushLastPageRead,
+                        isRead = false,
+                        lastPageRead = 0,
                     )
+                }.onSuccess {
+                    clearedPendingUnread.add(serverChapter.id)
                     changes++
                 }
+            } else {
+                if (forceUnread) {
+                    // Server is already unread with no page progress.
+                    clearedPendingUnread.add(serverChapter.id)
+                }
+                if (merge.pushRead || merge.pushLastPageRead != null) {
+                    runCatching {
+                        source.api.updateChapter(
+                            id = serverChapter.id,
+                            isRead = if (merge.pushRead) true else null,
+                            lastPageRead = merge.pushLastPageRead,
+                        )
+                        changes++
+                    }
+                }
             }
+        }
+        if (clearedPendingUnread.isNotEmpty()) {
+            removePendingUnread(clearedPendingUnread)
         }
         return changes
     }
@@ -245,6 +319,7 @@ class SuwayomiLibrarySync(
     companion object {
         const val KEY_LAST_SYNC = "suwayomi_last_sync"
         const val KEY_LIBRARY_SNAPSHOT = "suwayomi_library_snapshot"
+        const val KEY_PENDING_UNREAD = "suwayomi_pending_unread"
     }
 }
 
@@ -256,23 +331,38 @@ data class ReadStateMerge(
     val pushRead: Boolean,
     /** The server is behind on the furthest page: push it. */
     val pushLastPageRead: Int?,
+    /** The chapter was explicitly marked unread locally: push that to the server. */
+    val pushUnread: Boolean = false,
 )
 
 /**
  * Two-way merge of chapter read state. Read is monotonic (never regresses) and
- * the furthest page wins, on both sides.
+ * the furthest page wins, on both sides. An explicit local unread override is
+ * the only exception: it resets both sides to unread with no page progress.
  */
 fun mergeReadState(
     localRead: Boolean,
     localLastPageRead: Int,
     serverRead: Boolean,
     serverLastPageRead: Int,
-): ReadStateMerge = ReadStateMerge(
-    read = localRead || serverRead,
-    lastPageRead = maxOf(localLastPageRead, serverLastPageRead),
-    pushRead = localRead && !serverRead,
-    pushLastPageRead = localLastPageRead.takeIf { it > serverLastPageRead },
-)
+    localUnread: Boolean = false,
+): ReadStateMerge {
+    if (localUnread) {
+        return ReadStateMerge(
+            read = false,
+            lastPageRead = 0,
+            pushRead = false,
+            pushLastPageRead = null,
+            pushUnread = serverRead || serverLastPageRead > 0,
+        )
+    }
+    return ReadStateMerge(
+        read = localRead || serverRead,
+        lastPageRead = maxOf(localLastPageRead, serverLastPageRead),
+        pushRead = localRead && !serverRead,
+        pushLastPageRead = localLastPageRead.takeIf { it > serverLastPageRead },
+    )
+}
 
 private fun SuwayomiManga.toLocalManga(sourceId: Long, serverUrl: String): Manga = Manga(
     id = 0L,
