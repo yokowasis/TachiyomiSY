@@ -132,52 +132,43 @@ struct SettingsView: View {
 
 struct DownloadsView: View {
     @Query private var mangas: [MangaRecord]
-    @State private var files: [DownloadedFile] = []
+    @State private var downloads: [DownloadStore.DownloadedChapter] = []
+    @State private var pendingAction: PendingAction?
 
     private var queue: DownloadQueue { .shared }
 
-    private struct DownloadedFile: Identifiable {
-        let name: String
-        let path: URL
-        let size: Int64
-        var id: String { path.path }
-    }
+    private enum PendingAction: String, Identifiable {
+        case deleteRead
+        case deleteAll
+        case cancelAll
 
-    private struct DownloadedRow: Identifiable {
-        let name: String
-        let path: URL
-        let size: Int64
-        let chapter: ChapterRecord?
-        var id: String { path.path }
-    }
+        var id: String { rawValue }
 
-    /// Rebuilds chapter metadata on every render so read-state changes and
-    /// late-loading SwiftData queries update the row actions immediately.
-    private var downloads: [DownloadedRow] {
-        var chaptersByPath: [String: ChapterRecord] = [:]
-        for manga in mangas {
-            for chapter in manga.chapters {
-                let path = DownloadStore.directory(for: manga, chapter: chapter)
-                chaptersByPath[DownloadStore.canonicalPath(path)] = chapter
+        var title: String {
+            switch self {
+            case .deleteRead: return "Delete read downloads?"
+            case .deleteAll: return "Delete all downloads?"
+            case .cancelAll: return "Cancel all downloads?"
             }
         }
-        return files.map { file in
-            DownloadedRow(
-                name: file.name,
-                path: file.path,
-                size: file.size,
-                chapter: chaptersByPath[DownloadStore.canonicalPath(file.path)]
-            )
+
+        var confirmLabel: String {
+            switch self {
+            case .deleteRead: return "Delete read downloads"
+            case .deleteAll: return "Delete all downloads"
+            case .cancelAll: return "Cancel downloads"
+            }
         }
+    }
+
+    private var summary: DownloadStore.DownloadSummary {
+        DownloadStore.summary(for: mangas, downloads: downloads)
     }
 
     var body: some View {
         List {
-            if queue.isRunning || !queue.pending.isEmpty {
+            if queue.isRunning || queue.active != nil || !queue.pending.isEmpty {
                 Section("Downloading") {
-                    Button("Cancel all downloads", role: .destructive) {
-                        queue.cancelAll()
-                    }
                     if let active = queue.active {
                         HStack(spacing: 8) {
                             ProgressView()
@@ -189,81 +180,104 @@ struct DownloadsView: View {
                             }
                         }
                     }
-                    ForEach(queue.pending) { item in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.manga.title).lineLimit(1)
-                            Text(item.chapter.name)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                    if !queue.pending.isEmpty {
+                        LabeledContent("Queued chapters", value: "\(queue.pending.count)")
                     }
                 }
             }
-            if downloads.isEmpty {
-                ContentUnavailableView(
-                    "No downloads",
-                    systemImage: "arrow.down.circle",
-                    description: Text("Download chapters from a manga's chapter list.")
+
+            Section("Summary") {
+                LabeledContent("Downloaded chapters", value: "\(summary.totalCount)")
+                LabeledContent("Storage used", value: formatBytes(summary.totalBytes))
+                LabeledContent(
+                    "Read",
+                    value: "\(summary.readCount) · \(formatBytes(summary.readBytes))"
                 )
-                .listRowSeparator(.hidden)
-            } else {
-                ForEach(downloads) { item in
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.name).lineLimit(1)
-                            HStack(spacing: 6) {
-                                Text(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))
-                                if item.chapter?.read == true {
-                                    Text("Read")
-                                        .foregroundStyle(.green)
-                                }
-                            }
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if item.chapter?.read == true {
-                            Button(role: .destructive) {
-                                delete(item)
-                            } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Delete download")
-                            .accessibilityIdentifier("deleteDownload.\(item.chapter?.key ?? item.path.path)")
-                        }
-                    }
+                LabeledContent(
+                    "Unread",
+                    value: "\(summary.unreadCount) · \(formatBytes(summary.unreadBytes))"
+                )
+            }
+
+            Section("Actions") {
+                Button(role: .destructive) {
+                    pendingAction = .deleteRead
+                } label: {
+                    Label("Delete read downloads", systemImage: "trash")
                 }
-                .onDelete { indexSet in
-                    for index in indexSet {
-                        delete(downloads[index])
-                    }
+                .disabled(summary.readCount == 0)
+
+                Button(role: .destructive) {
+                    pendingAction = .deleteAll
+                } label: {
+                    Label("Delete all downloads", systemImage: "trash.fill")
                 }
+                .disabled(summary.totalCount == 0)
+
+                Button(role: .destructive) {
+                    pendingAction = .cancelAll
+                } label: {
+                    Label("Cancel all downloads", systemImage: "xmark.circle")
+                }
+                .disabled(!queue.isRunning && queue.active == nil && queue.pending.isEmpty)
             }
         }
         .navigationTitle("Downloads")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(role: .destructive) {
-                    for item in downloads { delete(item) }
-                } label: { Image(systemName: "trash") }
-                .disabled(downloads.isEmpty)
-            }
-        }
         .onAppear(perform: reload)
         .onChange(of: queue.completedCount) { _, _ in reload() }
+        .alert(
+            pendingAction?.title ?? "",
+            isPresented: Binding(
+                get: { pendingAction != nil },
+                set: { if !$0 { pendingAction = nil } }
+            ),
+            presenting: pendingAction
+        ) { action in
+            Button(action.confirmLabel, role: .destructive) {
+                perform(action)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { action in
+            Text(message(for: action))
+        }
     }
 
-    private func delete(_ item: DownloadedRow) {
-        try? FileManager.default.removeItem(at: item.path)
-        reload()
+    private func message(for action: PendingAction) -> String {
+        switch action {
+        case .deleteRead:
+            return "Delete \(summary.readCount) downloaded read chapter(s), freeing \(formatBytes(summary.readBytes))?"
+        case .deleteAll:
+            return "Delete all \(summary.totalCount) downloaded chapter(s), freeing \(formatBytes(summary.totalBytes))?"
+        case .cancelAll:
+            return "Stop the active download and clear \(queue.pending.count) queued chapter(s)?"
+        }
+    }
+
+    private func perform(_ action: PendingAction) {
+        switch action {
+        case .deleteRead:
+            let paths = DownloadStore.readDownloadPaths(for: mangas, downloads: downloads)
+            for path in paths {
+                try? FileManager.default.removeItem(at: path)
+            }
+            reload()
+        case .deleteAll:
+            for item in downloads {
+                try? FileManager.default.removeItem(at: item.path)
+            }
+            reload()
+        case .cancelAll:
+            queue.cancelAll()
+        }
     }
 
     private func reload() {
-        files = DownloadStore.allDownloads().map { item in
-            DownloadedFile(name: item.name, path: item.path, size: item.size)
-        }
+        downloads = DownloadStore.allDownloads()
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 }
 

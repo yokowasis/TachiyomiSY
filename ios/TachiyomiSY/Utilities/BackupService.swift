@@ -143,7 +143,17 @@ enum DownloadStore {
         try? FileManager.default.removeItem(at: directory(for: manga, chapter: chapter))
     }
 
-    /// Downloaded chapter folders with their sizes.
+    typealias DownloadedChapter = (name: String, path: URL, size: Int64)
+
+    struct DownloadSummary: Equatable {
+        var totalCount = 0
+        var totalBytes: Int64 = 0
+        var readCount = 0
+        var readBytes: Int64 = 0
+        var unreadCount: Int { totalCount - readCount }
+        var unreadBytes: Int64 { totalBytes - readBytes }
+    }
+
     /// Canonical lookup key for a download folder. `contentsOfDirectory` can
     /// return paths with symlinks resolved (`/private/var/...`) while URLs
     /// built from the Documents directory keep `/var/...`; normalize both.
@@ -163,7 +173,8 @@ enum DownloadStore {
             .standardizedFileURL.path
     }
 
-    static func allDownloads() -> [(name: String, path: URL, size: Int64)] {
+    /// Downloaded chapter folders with their sizes.
+    static func allDownloads() -> [DownloadedChapter] {
         var results: [(String, URL, Int64)] = []
         let mangaDirs = (try? FileManager.default.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil)) ?? []
         for mangaDir in mangaDirs where !mangaDir.lastPathComponent.hasPrefix(".") {
@@ -177,7 +188,47 @@ enum DownloadStore {
                 results.append(("\(mangaDir.lastPathComponent) / \(chapterDir.lastPathComponent)", chapterDir, size))
             }
         }
-        return results.sorted { $0.0 < $1.0 }
+        return results
+            .map { (name: $0.0, path: $0.1, size: $0.2) }
+            .sorted { $0.name < $1.name }
+    }
+
+    private static func chaptersByDownloadPath(for mangas: [MangaRecord]) -> [String: ChapterRecord] {
+        var result: [String: ChapterRecord] = [:]
+        for manga in mangas {
+            for chapter in manga.chapters {
+                let path = directory(for: manga, chapter: chapter)
+                result[canonicalPath(path)] = chapter
+            }
+        }
+        return result
+    }
+
+    static func summary(
+        for mangas: [MangaRecord],
+        downloads: [DownloadedChapter]
+    ) -> DownloadSummary {
+        let chapters = chaptersByDownloadPath(for: mangas)
+        var summary = DownloadSummary()
+        for item in downloads {
+            summary.totalCount += 1
+            summary.totalBytes += item.size
+            if chapters[canonicalPath(item.path)]?.read == true {
+                summary.readCount += 1
+                summary.readBytes += item.size
+            }
+        }
+        return summary
+    }
+
+    static func readDownloadPaths(
+        for mangas: [MangaRecord],
+        downloads: [DownloadedChapter]
+    ) -> [URL] {
+        let chapters = chaptersByDownloadPath(for: mangas)
+        return downloads.compactMap { item in
+            chapters[canonicalPath(item.path)]?.read == true ? item.path : nil
+        }
     }
 
     private static func safeName(_ name: String) -> String {

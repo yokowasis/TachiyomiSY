@@ -246,6 +246,46 @@ final class TachiyomiSYTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testDownloadSummarySplitsReadAndUnread() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let manga = LibraryStore.upsertManga(
+            SourceManga(url: "m", title: "Download Summary"),
+            sourceId: 1,
+            favorite: true,
+            in: context
+        )
+        LibraryStore.syncChapters([
+            SourceChapter(url: "c1", name: "Chapter 1", chapterNumber: 1),
+            SourceChapter(url: "c2", name: "Chapter 2", chapterNumber: 2),
+            SourceChapter(url: "c3", name: "Chapter 3", chapterNumber: 3),
+        ], for: manga, in: context)
+        let chapters = manga.sortedChapters
+        chapters[0].read = true
+        try context.save()
+
+        let downloads: [DownloadStore.DownloadedChapter] = [
+            (name: "Chapter 1", path: DownloadStore.directory(for: manga, chapter: chapters[0]), size: 100),
+            (name: "Chapter 2", path: DownloadStore.directory(for: manga, chapter: chapters[1]), size: 200),
+            (name: "Chapter 3", path: DownloadStore.directory(for: manga, chapter: chapters[2]), size: 300),
+        ]
+        let summary = DownloadStore.summary(for: [manga], downloads: downloads)
+        XCTAssertEqual(summary.totalCount, 3)
+        XCTAssertEqual(summary.totalBytes, 600)
+        XCTAssertEqual(summary.readCount, 1)
+        XCTAssertEqual(summary.readBytes, 100)
+        XCTAssertEqual(summary.unreadCount, 2)
+        XCTAssertEqual(summary.unreadBytes, 500)
+
+        let readPaths = DownloadStore.readDownloadPaths(for: [manga], downloads: downloads)
+        XCTAssertEqual(readPaths.count, 1)
+        XCTAssertEqual(
+            readPaths.first.map(DownloadStore.canonicalPath),
+            DownloadStore.canonicalPath(downloads[0].path)
+        )
+    }
+
     func testMangaFiltersPersistPerManga() throws {
         let suiteName = "MangaFilterPreferencesTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
